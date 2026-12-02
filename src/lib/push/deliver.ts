@@ -13,7 +13,17 @@ type PushRow = {
   title: string;
   body: string | null;
   link: string | null;
+  type?: string | null;
+  entity_id?: string | null;
 };
+
+/** Same order replaces an existing claim alert instead of stacking a second one. */
+function alertTag(row: PushRow): string {
+  if (row.type === "request_ready_to_claim" && row.entity_id) {
+    return `ready-to-claim:${row.entity_id}`;
+  }
+  return row.id;
+}
 
 let lastSweep = 0;
 
@@ -59,7 +69,7 @@ export async function deliverNotificationPush(
     title: row.title,
     body: row.body,
     url: row.link || "/provider/notifications",
-    tag: row.id,
+    tag: alertTag(row),
   };
   let result: PushSendResult;
   try {
@@ -92,7 +102,7 @@ export async function retryUnsentPushes(): Promise<void> {
     const since = new Date(now - RETRY_WINDOW_MS).toISOString();
     const { data, error } = await supabaseAdmin
       .from("notifications")
-      .select("id, user_id, title, body, link")
+      .select("id, user_id, title, body, link, type, entity_id")
       .is("read_at", null)
       .gte("created_at", since)
       .order("created_at", { ascending: false })

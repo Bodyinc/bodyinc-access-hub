@@ -171,12 +171,15 @@ export const medicineFormSchema = z.object({
     .optional()
     .or(z.literal(""))
     .transform((v) => (v ? v : undefined)),
-  sort_order: z.coerce.number().int().min(0).default(0),
+  // Shop order. Negative values are valid so a product can be pinned above the rest.
+  sort_order: z.coerce.number().int().min(-1_000_000).max(1_000_000).default(0),
   requires_questionnaire: z.boolean().default(false),
   requires_consultation: z.boolean().default(false),
   requires_followup: z.boolean().default(false),
   show_to_providers: z.boolean().default(false),
   shop_only: z.boolean().default(false),
+  consultation_product: z.boolean().default(false),
+  skip_consultation_form: z.boolean().default(false),
   category_ids: z.array(z.string().uuid()).default([]),
 });
 

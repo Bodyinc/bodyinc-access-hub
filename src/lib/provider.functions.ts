@@ -333,6 +333,28 @@ async function canClaimRequest(
   return !!state && states.includes(String(state).toUpperCase());
 }
 
+/** A skipped form counts for that line only. Other lines in the checkout stay back until their own intake is in. */
+async function intakeReadySiblings(supabaseAdmin: any, rows: any[]): Promise<any[]> {
+  if (rows.length === 0) return [];
+  const shopIntake = await loadShopIntakeState(
+    supabaseAdmin,
+    rows.map((row) => row.id),
+  );
+  const sessionIds = rows.map((row) => row.session_id).filter(Boolean);
+  const filledSessions = await filledSessionIdSet(supabaseAdmin, sessionIds);
+  const ready: any[] = [];
+  for (const row of rows) {
+    const fromShop = shopIntake.shopIds.has(row.id);
+    const filled = intakeIsReady({
+      fromShop,
+      decision: shopIntake.byRequest.get(row.id),
+      onboardingReady: Boolean(row.session_id && filledSessions.has(row.session_id)),
+    });
+    if (filled) ready.push(row);
+  }
+  return ready;
+}
+
 export const providerSidebarCounts = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
@@ -538,11 +560,16 @@ export const claimRequest = createServerFn({ method: "POST" })
       note: "Claimed by practitioner",
     });
 
-    const siblings = (await loadSiblingRows(supabaseAdmin, data.requestId)).filter(
-      (row) =>
-        row.id !== data.requestId &&
-        !row.provider_id &&
-        !CLOSED_ORDER_STATUSES.includes(row.status),
+    const siblings = (
+      await intakeReadySiblings(
+        supabaseAdmin,
+        (await loadSiblingRows(supabaseAdmin, data.requestId)).filter(
+          (row) =>
+            row.id !== data.requestId &&
+            !row.provider_id &&
+            !CLOSED_ORDER_STATUSES.includes(row.status),
+        ),
+      )
     );
     if (siblings.length) {
       const siblingIds = siblings.map((row) => row.id);

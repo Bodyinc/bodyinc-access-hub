@@ -44,6 +44,8 @@ export type StoredMedicine = {
   requires_followup: boolean;
   show_to_providers: boolean;
   shop_only: boolean;
+  consultation_product: boolean;
+  skip_consultation_form: boolean;
   lf_product_id: number | null;
   life_file_pharmacy_id: string | null;
   category_ids: string[];
@@ -178,6 +180,8 @@ function rowToStored(row: any, pharmacyByKey?: Map<string, string>): StoredMedic
     requires_followup: !!row.requires_followup,
     show_to_providers: !!row.show_to_providers,
     shop_only: !!row.shop_only,
+    consultation_product: !!row.consultation_product,
+    skip_consultation_form: !!row.skip_consultation_form,
     lf_product_id: parseLfProductId(row.lf_product_id),
     life_file_pharmacy_id: pharmacyByKey?.get(`m:${row.id}`) ?? null,
     category_ids: cats,
@@ -290,10 +294,12 @@ function fromForm(values: MedicineFormValues) {
     notice_text: values.notice_text ?? null,
     sort_order: values.sort_order ?? 0,
     requires_questionnaire: !!values.requires_questionnaire,
-    requires_consultation: !!values.requires_consultation,
+    requires_consultation: values.consultation_product ? true : !!values.requires_consultation,
     requires_followup: !!values.requires_followup,
-    show_to_providers: !!values.show_to_providers,
+    show_to_providers: values.consultation_product ? false : !!values.show_to_providers,
     shop_only: !!values.shop_only,
+    consultation_product: !!values.consultation_product,
+    skip_consultation_form: !!values.skip_consultation_form,
     lf_product_id: hasVariants ? null : lfProductIdFromForm(values),
   };
 }
@@ -516,14 +522,40 @@ async function syncMedicineCategories(medicineId: string, categoryIds: string[])
   }
 }
 
+const MEDICINE_LIST_COLUMNS =
+  "id, name, short_description, long_description, image_url, from_price_cents, status, important_info, notice_text, sort_order, is_active, requires_questionnaire, requires_consultation, requires_followup, show_to_providers, shop_only, consultation_product, skip_consultation_form, lf_product_id, created_at, updated_at, medication_category_medicines(category_id), packages(id, name, duration_months, original_price, price, is_most_popular, is_active, features, clinical_note, sort_order, stripe_price_id, variant_id), medicine_variants(id, name, is_active, lf_product_id, from_price_cents, sort_order)";
+
+const MEDICINE_DETAIL_COLUMNS =
+  "id, name, short_description, long_description, image_url, from_price_cents, status, important_info, notice_text, sort_order, is_active, requires_questionnaire, requires_consultation, requires_followup, show_to_providers, shop_only, consultation_product, skip_consultation_form, lf_product_id, stripe_product_id, created_at, updated_at, medication_category_medicines(category_id), packages(id, name, duration_months, original_price, price, is_most_popular, is_active, features, clinical_note, sort_order, stripe_price_id, variant_id), medicine_variants(id, name, is_active, lf_product_id, from_price_cents, sort_order, stripe_product_id)";
+
+const OPTIONAL_MEDICINE_FIELDS = ["consultation_product", "skip_consultation_form"] as const;
+
+function withoutMissingColumns(columns: string, message: string) {
+  let next = columns;
+  for (const field of OPTIONAL_MEDICINE_FIELDS) {
+    if (message.includes(field)) next = next.replace(`, ${field}`, "");
+  }
+  return next;
+}
+
+function withoutMissingFields<T extends { consultation_product?: boolean; skip_consultation_form?: boolean }>(
+  payload: T,
+  message: string,
+) {
+  const next = { ...payload };
+  for (const field of OPTIONAL_MEDICINE_FIELDS) {
+    if (message.includes(field)) delete next[field];
+  }
+  return next;
+}
+
 export async function listMedicines(input: ListMedicinesInput = {}): Promise<StoredMedicine[]> {
-  let query = supabase
-    .from("medicines")
-    .select(
-      "id, name, short_description, long_description, image_url, from_price_cents, status, important_info, notice_text, sort_order, is_active, requires_questionnaire, requires_consultation, requires_followup, show_to_providers, shop_only, lf_product_id, created_at, updated_at, medication_category_medicines(category_id), packages(id, name, duration_months, original_price, price, is_most_popular, is_active, features, clinical_note, sort_order, stripe_price_id, variant_id), medicine_variants(id, name, is_active, lf_product_id, from_price_cents, sort_order)",
-    )
-    .order("sort_order", { ascending: true })
-    .order("created_at", { ascending: true });
+  const run = (columns: string) => {
+    let query = supabase
+      .from("medicines")
+      .select(columns)
+      .order("sort_order", { ascending: true })
+      .order("created_at", { ascending: true });
 
   if (input.status && input.status !== "all") {
     query = query.eq("status", input.status);
@@ -533,7 +565,15 @@ export async function listMedicines(input: ListMedicinesInput = {}): Promise<Sto
     query = query.or(`name.ilike.${s},short_description.ilike.${s},long_description.ilike.${s}`);
   }
 
-  const { data, error } = await query;
+    return query;
+  };
+
+  let columns = MEDICINE_LIST_COLUMNS;
+  let { data, error } = await run(columns);
+  while (error && withoutMissingColumns(columns, error.message) !== columns) {
+    columns = withoutMissingColumns(columns, error.message);
+    ({ data, error } = await run(columns));
+  }
   if (error) throw new Error(error.message);
   const pharmacyMap = await loadPharmacyMap((data ?? []).map((r: any) => String(r.id)));
   return (data ?? []).map((row) => rowToStored(row, pharmacyMap));
@@ -545,13 +585,14 @@ export async function listActiveMedicines(): Promise<StoredMedicine[]> {
 }
 
 export async function getMedicine(id: string): Promise<StoredMedicine | null> {
-  const { data, error } = await supabase
-    .from("medicines")
-    .select(
-      "id, name, short_description, long_description, image_url, from_price_cents, status, important_info, notice_text, sort_order, is_active, requires_questionnaire, requires_consultation, requires_followup, show_to_providers, shop_only, lf_product_id, stripe_product_id, created_at, updated_at, medication_category_medicines(category_id), packages(id, name, duration_months, original_price, price, is_most_popular, is_active, features, clinical_note, sort_order, stripe_price_id, variant_id), medicine_variants(id, name, is_active, lf_product_id, from_price_cents, sort_order, stripe_product_id)",
-    )
-    .eq("id", id)
-    .maybeSingle();
+  const load = (columns: string) =>
+    supabase.from("medicines").select(columns).eq("id", id).maybeSingle();
+  let columns = MEDICINE_DETAIL_COLUMNS;
+  let { data, error } = await load(columns);
+  while (error && withoutMissingColumns(columns, error.message) !== columns) {
+    columns = withoutMissingColumns(columns, error.message);
+    ({ data, error } = await load(columns));
+  }
   if (error) throw new Error(error.message);
   if (!data) return null;
   const pharmacyMap = await loadPharmacyMap([id]);
@@ -562,11 +603,18 @@ export async function createMedicine(
   values: MedicineFormValues,
 ): Promise<{ id: string } & PricingReconcileResult> {
   const payload = fromForm(values);
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from("medicines")
     .insert(payload as any)
     .select("id")
     .single();
+  if (error && withoutMissingColumns("x, consultation_product, skip_consultation_form", error.message) !== "x, consultation_product, skip_consultation_form") {
+    ({ data, error } = await supabase
+      .from("medicines")
+      .insert(withoutMissingFields(payload, error.message) as any)
+      .select("id")
+      .single());
+  }
   if (error) throw lfProductIdWriteError(error, "medicine");
   await syncMedicineCategories(data.id, values.category_ids ?? []);
   const pricing = await reconcileMedicinePricing(data.id, values);
@@ -594,10 +642,16 @@ export async function updateMedicine(
     .eq("id", id)
     .maybeSingle();
   if (readErr) throw new Error(readErr.message);
-  const { error } = await supabase
+  let { error } = await supabase
     .from("medicines")
     .update(payload as any)
     .eq("id", id);
+  if (error && withoutMissingColumns("x, consultation_product, skip_consultation_form", error.message) !== "x, consultation_product, skip_consultation_form") {
+    ({ error } = await supabase
+      .from("medicines")
+      .update(withoutMissingFields(payload, error.message) as any)
+      .eq("id", id));
+  }
   if (error) throw lfProductIdWriteError(error, "medicine");
   await supabase
     .from("medication_requests")

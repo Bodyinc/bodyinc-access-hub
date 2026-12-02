@@ -425,6 +425,8 @@ const CLAIM_OFFER = "provider_claim_offer";
 const CLAIM_OFFER_PERIOD = "ready";
 const CLAIM_PAGE = 80;
 const CLAIM_PAGES = 4;
+/** A lock newer than this belongs to a run that is still sending. Do not clear it. */
+const CLAIM_LOCK_FRESH_MS = 2 * 60 * 1000;
 
 async function releaseClaimOffer(supabaseAdmin: any, ids: string[]): Promise<void> {
   const unique = [...new Set(ids.filter(Boolean))];
@@ -626,13 +628,15 @@ export async function notifyProvidersPatientReadyToClaim(supabaseAdmin: any): Pr
         group,
       );
       if (await checkoutLinesStillArriving(supabaseAdmin, purchaseIds)) continue;
+      const purchaseIdList = [...new Set(purchaseIds)];
+      if (!purchaseIdList.length) continue;
       const { data: alreadySent } = await supabaseAdmin
         .from("notifications")
         .select("entity_id")
         .eq("type", "request_ready_to_claim")
-        .in("entity_id", purchaseIds);
+        .in("entity_id", purchaseIdList);
       if ((alreadySent ?? []).length) {
-        for (const requestId of purchaseIds) {
+        for (const requestId of purchaseIdList) {
           if (announced.has(requestId)) continue;
           const { error: claimErr } = await supabaseAdmin.from("email_reminders").insert({
             reminder_type: CLAIM_OFFER,
@@ -643,12 +647,27 @@ export async function notifyProvidersPatientReadyToClaim(supabaseAdmin: any): Pr
         }
         continue;
       }
-      if (purchaseIds.some((id) => announced.has(id))) {
-        await releaseClaimOffer(supabaseAdmin, purchaseIds);
-        for (const id of purchaseIds) announced.delete(id);
+      const { data: locks } = await supabaseAdmin
+        .from("email_reminders")
+        .select("target_id, sent_at")
+        .eq("reminder_type", CLAIM_OFFER)
+        .eq("period_key", CLAIM_OFFER_PERIOD)
+        .in("target_id", purchaseIdList);
+      const lockRows = (locks ?? []) as { target_id: string; sent_at: string }[];
+      const lockIsFresh = lockRows.some(
+        (row) => Date.now() - new Date(row.sent_at).getTime() < CLAIM_LOCK_FRESH_MS,
+      );
+      // Another run already owns this order and is still writing the alert.
+      if (lockIsFresh) continue;
+      if (lockRows.length) {
+        await releaseClaimOffer(
+          supabaseAdmin,
+          lockRows.map((row) => row.target_id),
+        );
+        for (const row of lockRows) announced.delete(row.target_id);
       }
       const locked: string[] = [];
-      for (const requestId of purchaseIds) {
+      for (const requestId of purchaseIdList) {
         const { error: claimErr } = await supabaseAdmin.from("email_reminders").insert({
           reminder_type: CLAIM_OFFER,
           target_id: requestId,
@@ -659,7 +678,12 @@ export async function notifyProvidersPatientReadyToClaim(supabaseAdmin: any): Pr
           locked.push(requestId);
         }
       }
-      if (!locked.length) continue;
+      // One winner. A partial lock is released so the winner's rows stay put.
+      if (locked.length !== purchaseIdList.length) {
+        if (locked.length) await releaseClaimOffer(supabaseAdmin, locked);
+        for (const id of locked) announced.delete(id);
+        continue;
+      }
       const fromShop = shopIds.has(lead.id);
       const title = fromShop ? "A shop order is ready to claim" : "A new patient is ready to claim";
       const body = fromShop
@@ -667,30 +691,88 @@ export async function notifyProvidersPatientReadyToClaim(supabaseAdmin: any): Pr
         : `${patientName} finished signup for ${medLabel} and is waiting for a provider.`;
       const link = `/provider/requests/${lead.id}`;
 
-      const contacts = await Promise.all(
-        licensed.map(async (provider) => ({
-          provider,
-          contact: await resolveProfileContact(supabaseAdmin, provider.id),
-        })),
-      );
-      const seenInbox = new Set<string>();
-      const seenPush = new Set<string>();
-      const recipients: { id: string; sendEmail: boolean }[] = [];
-      for (const { provider, contact } of contacts) {
-        if (!provider.id || seenPush.has(provider.id)) continue;
-        seenPush.add(provider.id);
-        const inbox = contact?.email?.trim().toLowerCase();
-        const sendEmail = Boolean(inbox && !seenInbox.has(inbox));
-        if (inbox && sendEmail) seenInbox.add(inbox);
-        recipients.push({ id: provider.id, sendEmail });
+      const seenProviderId = new Set<string>();
+      const recipientIds = licensed
+        .map((provider) => provider.id as string)
+        .filter((id) => {
+          if (!id || seenProviderId.has(id)) return false;
+          seenProviderId.add(id);
+          return true;
+        });
+      const inserted = (
+        await Promise.all(
+          recipientIds.map(async (userId) => {
+            try {
+              const { data, error: noteErr } = await supabaseAdmin
+                .from("notifications")
+                .insert({
+                  user_id: userId,
+                  type: "request_ready_to_claim",
+                  title,
+                  body,
+                  link,
+                  entity_id: lead.id,
+                })
+                .select("id, user_id, title, body, link")
+                .maybeSingle();
+              if (noteErr || !data) {
+                if (noteErr) console.warn("[notify] ready-to-claim in-app failed:", noteErr.message);
+                return null;
+              }
+              return data as {
+                id: string;
+                user_id: string;
+                title: string;
+                body: string | null;
+                link: string | null;
+              };
+            } catch (e) {
+              console.warn("[notify] ready-to-claim in-app failed:", e);
+              return null;
+            }
+          }),
+        )
+      ).filter((row): row is NonNullable<typeof row> => Boolean(row));
+      if (!inserted.length) {
+        await releaseClaimOffer(supabaseAdmin, locked);
+        for (const id of locked) announced.delete(id);
+        continue;
       }
-      const results = await Promise.all(
-        recipients.map(async (recipient) => {
-          let ok = false;
-          if (recipient.sendEmail) {
-            ok = await notifyUserById({
+
+      // Phone alert first. Email no longer holds it up. The insert trigger may
+      // also push; the delivery claim lets only one of those sends through.
+      const { deliverNotificationPush } = await import("@/lib/push/deliver");
+      const pushWork = Promise.all(
+        inserted.map((row) =>
+          deliverNotificationPush(supabaseAdmin, {
+            ...row,
+            type: "request_ready_to_claim",
+            entity_id: lead.id,
+          }).catch((e) => {
+            console.warn("[notify] ready-to-claim push failed:", e);
+          }),
+        ),
+      );
+      const emailWork = (async () => {
+        const contacts = await Promise.all(
+          recipientIds.map(async (id) => ({
+            id,
+            contact: await resolveProfileContact(supabaseAdmin, id),
+          })),
+        );
+        const seenInbox = new Set<string>();
+        const emailIds: string[] = [];
+        for (const { id, contact } of contacts) {
+          const inbox = contact?.email?.trim().toLowerCase();
+          if (!inbox || seenInbox.has(inbox)) continue;
+          seenInbox.add(inbox);
+          emailIds.push(id);
+        }
+        await Promise.all(
+          emailIds.map((id) =>
+            notifyUserById({
               supabaseAdmin,
-              userId: recipient.id,
+              userId: id,
               template: "provider_patient_ready",
               params: {
                 ORDER_ID: lead.id,
@@ -699,29 +781,11 @@ export async function notifyProvidersPatientReadyToClaim(supabaseAdmin: any): Pr
                 REQUEST_URL: `${portal}/provider/requests/${lead.id}`,
                 ORDER_SOURCE: fromShop ? "shop" : "onboarding",
               },
-            });
-          }
-          // In-app row only — push is sent once by notify_provider_push_http on INSERT.
-          try {
-            const { error: noteErr } = await supabaseAdmin.from("notifications").insert({
-              user_id: recipient.id,
-              type: "request_ready_to_claim",
-              title,
-              body,
-              link,
-              entity_id: lead.id,
-            });
-            if (!noteErr) ok = true;
-          } catch (e) {
-            console.warn("[notify] ready-to-claim in-app failed:", e);
-          }
-          return ok;
-        }),
-      );
-      if (!results.some(Boolean)) {
-        await releaseClaimOffer(supabaseAdmin, locked);
-        for (const id of locked) announced.delete(id);
-      }
+            }),
+          ),
+        );
+      })();
+      await Promise.all([pushWork, emailWork]);
     }
   } catch (e) {
     console.error("[email] notifyProvidersPatientReadyToClaim failed:", e);

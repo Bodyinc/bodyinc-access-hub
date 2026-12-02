@@ -29,7 +29,7 @@ export const Route = createFileRoute("/api/internal/notification-push")({
 
           const { data: row, error } = await supabaseAdmin
             .from("notifications")
-            .select("id, user_id, title, body, link")
+            .select("id, user_id, title, body, link, type, entity_id")
             .eq("id", id)
             .maybeSingle();
           if (error) throw new Error(error.message);

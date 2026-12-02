@@ -1958,6 +1958,26 @@ async function sendApprovedOrdersAfterConsult(
     .in("id", ids);
   if (error) return { message: "Consultation finished.", error: error.message };
 
+  const medicineIds = [
+    ...new Set(
+      ((rows ?? []) as { medicine_id?: string | null }[])
+        .map((row) => row.medicine_id)
+        .filter(Boolean),
+    ),
+  ] as string[];
+  const consultProducts = new Set<string>();
+  if (medicineIds.length) {
+    const { data: meds } = await supabaseAdmin
+      .from("medicines")
+      .select("id, consultation_product")
+      .in("id", medicineIds);
+    for (const med of (meds ?? []) as { id: string; consultation_product?: boolean }[]) {
+      if (med.consultation_product) consultProducts.add(med.id);
+    }
+  }
+  const isVisitOnly = (row: { medicine_id?: string | null }) =>
+    Boolean(row.medicine_id && consultProducts.has(row.medicine_id));
+
   const autoSend = new Set([
     "payment_completed",
     "provider_assigned",
@@ -1968,14 +1988,15 @@ async function sendApprovedOrdersAfterConsult(
   const notYetSent = (row: { life_file_order_id?: string | null; life_file_status?: string | null }) =>
     !row.life_file_order_id && row.life_file_status !== "submitting";
   const ready = ((rows ?? []) as any[]).filter(
-    (row) => autoSend.has(row.status) && notYetSent(row),
+    (row) => autoSend.has(row.status) && notYetSent(row) && !isVisitOnly(row),
   );
   const settledWithoutPayment = ((rows ?? []) as any[]).filter(
     (row) =>
       row.status === "awaiting_additional_payment" &&
       Number(row.plan_change_delta_cents ?? 0) <= 0 &&
       !row.plan_change_token &&
-      notYetSent(row),
+      notYetSent(row) &&
+      !isVisitOnly(row),
   );
   if (!ready.length && !settledWithoutPayment.length) {
     const waitingPay = ((rows ?? []) as any[]).some(
@@ -1985,12 +2006,17 @@ async function sendApprovedOrdersAfterConsult(
     const waitingConsent = ((rows ?? []) as any[]).some(
       (row) => row.status === "awaiting_additional_payment" && row.plan_change_token,
     );
+    const visitOnly =
+      consultProducts.size > 0 &&
+      ((rows ?? []) as { medicine_id?: string | null }[]).every((row) => isVisitOnly(row));
     return {
       message: waitingPay
         ? "Consultation finished. The pharmacy send waits until the patient pays the difference."
         : waitingConsent
           ? "Consultation finished. The pharmacy send waits until the patient approves the medicine change."
-          : "Consultation appointment completed successfully.",
+          : visitOnly
+            ? "Consultation finished. Assign a medicine before this visit can be sent to the pharmacy."
+            : "Consultation appointment completed successfully.",
       error: null,
     };
   }

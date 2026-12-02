@@ -13,6 +13,7 @@ import {
   FileText,
   Loader2,
   MessageSquare,
+  Plus,
   RefreshCw,
   Repeat,
   Truck,
@@ -126,6 +127,7 @@ export function RequestReviewPanel({
   });
 
   const [changeOpen, setChangeOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
   const [changeRequestId, setChangeRequestId] = useState<string | null>(null);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectNote, setRejectNote] = useState("");
@@ -515,6 +517,7 @@ export function RequestReviewPanel({
             setChangeRequestId(requestId);
             setChangeOpen(true);
           }}
+          onAdd={() => setAddOpen(true)}
           onChangeItem={(id) => {
             setChangeRequestId(id);
             setChangeOpen(true);
@@ -678,7 +681,7 @@ export function RequestReviewPanel({
               <div className="text-[13px] font-semibold text-[#152A51]">Medicines in this order</div>
               <p className="text-[12px] text-[#3B4759]/70">
                 Purchased together. One consultation covers every medicine. Change a line when that
-                plan needs to be different.
+                plan needs to be different, or add a medicine when the visit needs another one.
               </p>
               {orderItems.map((line) => (
                 <div
@@ -842,6 +845,16 @@ export function RequestReviewPanel({
                 className="h-10 border-[#D5DEDD] px-4 text-[13px] font-semibold text-[#3B4759]"
               >
                 <Repeat className="mr-1 h-4 w-4" /> Change medicine
+              </Button>
+            ) : null}
+            {canChange ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setAddOpen(true)}
+                className="h-10 border-[#D5DEDD] px-4 text-[13px] font-semibold text-[#3B4759]"
+              >
+                <Plus className="mr-1 h-4 w-4" /> Add extra medicine
               </Button>
             ) : null}
             {canGenerate && !canSendToPharmacy ? (
@@ -1222,6 +1235,23 @@ export function RequestReviewPanel({
         current={{
           medicineName: changeLine?.medicine_name ?? medicine?.name ?? null,
           planName: changeLine?.plan_name ?? pkg?.name ?? null,
+          price: clinicalOnly ? null : pkg?.price != null ? Number(pkg.price) : null,
+        }}
+      />
+
+      <RequestChangeMedicineDialog
+        intent="add"
+        requestId={requestId}
+        open={addOpen}
+        onOpenChange={setAddOpen}
+        onChanged={refresh}
+        hideFinancial={clinicalOnly}
+        currentMedicineId={medicine?.id ?? request.medicine_id ?? null}
+        currentVariantId={request.variant_id ?? null}
+        currentPackageId={pkg?.id ?? request.package_id ?? null}
+        current={{
+          medicineName: medicine?.name ?? null,
+          planName: pkg?.name ?? null,
           price: clinicalOnly ? null : pkg?.price != null ? Number(pkg.price) : null,
         }}
       />

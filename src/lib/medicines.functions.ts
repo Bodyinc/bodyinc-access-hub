@@ -8,7 +8,7 @@ import { archiveInStripe, BILLING_SUBSCRIPTION_STATUSES } from "@/lib/stripe-obj
 const syncInput = z.object({ medicineId: z.string().uuid() });
 
 const CHANGE_MEDICINE_COLUMNS =
-  "id, name, short_description, long_description, image_url, from_price_cents, status, important_info, notice_text, sort_order, is_active, requires_questionnaire, requires_consultation, requires_followup, show_to_providers, shop_only, lf_product_id, created_at, updated_at, medication_category_medicines(category_id), packages(id, name, duration_months, original_price, price, is_most_popular, is_active, features, clinical_note, sort_order, stripe_price_id, variant_id), medicine_variants(id, name, is_active, lf_product_id, from_price_cents, sort_order)";
+  "id, name, short_description, long_description, image_url, from_price_cents, status, important_info, notice_text, sort_order, is_active, requires_questionnaire, requires_consultation, requires_followup, show_to_providers, shop_only, consultation_product, lf_product_id, created_at, updated_at, medication_category_medicines(category_id), packages(id, name, duration_months, original_price, price, is_most_popular, is_active, features, clinical_note, sort_order, stripe_price_id, variant_id), medicine_variants(id, name, is_active, lf_product_id, from_price_cents, sort_order)";
 
 // The provider catalog hides doses on a medicine that is off the patient shop.
 // Change-medicine still needs those doses when the medicine is marked for providers.
@@ -22,18 +22,24 @@ export const listMedicinesForChange = createServerFn({ method: "POST" })
   .handler(async ({ data, context }): Promise<StoredMedicine[]> => {
     await assertReviewer(context);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data: rows, error } = await supabaseAdmin
+    let { data: rows, error } = await supabaseAdmin
       .from("medicines")
       .select(CHANGE_MEDICINE_COLUMNS)
       .order("sort_order", { ascending: true })
       .order("created_at", { ascending: true });
+    if (error && /consultation_product/i.test(error.message)) {
+      ({ data: rows, error } = await supabaseAdmin
+        .from("medicines")
+        .select(CHANGE_MEDICINE_COLUMNS.replace(", consultation_product", ""))
+        .order("sort_order", { ascending: true })
+        .order("created_at", { ascending: true }));
+    }
     if (error) throw new Error(error.message);
     return ((rows ?? []) as any[])
       .filter(
         (row) =>
-          row.is_active ||
-          row.show_to_providers ||
-          row.id === data.currentMedicineId,
+          (row.is_active || row.show_to_providers || row.id === data.currentMedicineId) &&
+          (!row.consultation_product || row.id === data.currentMedicineId),
       )
       .map((row) => toStoredMedicine(row));
   });
