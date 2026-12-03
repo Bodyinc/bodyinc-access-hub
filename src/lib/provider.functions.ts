@@ -6,10 +6,8 @@ import { ageFromDob, bmiFrom } from "@/lib/format";
 import { PENDING_REQUEST_STATUSES } from "@/lib/request-status";
 import {
   filledSessionIdSet,
-  intakeSessionForOrder,
   intakeIsReady,
   loadShopIntakeState,
-  orderHasIntake,
   repairOrdersAwaitingIntake,
   shopIntakeReady,
   WAITING_FOR_INTAKE,
@@ -443,59 +441,25 @@ export const claimRequest = createServerFn({ method: "POST" })
     const shopIntake = current
       ? await loadShopIntakeState(supabaseAdmin, [current.id])
       : { shopIds: new Set<string>(), byRequest: new Map() };
-    const fromShop = Boolean(current && shopIntake.shopIds.has(current.id));
     const decision = current ? shopIntake.byRequest.get(current.id) : undefined;
-    if (current && fromShop) {
-      const finished = decision?.finishedSessionId ?? null;
-      if (!shopIntakeReady(decision)) throw new Error("intake form missing");
-      if (finished && current.session_id !== finished) {
-        current.session_id = finished;
-        await supabaseAdmin.from("medication_requests").update({ session_id: finished }).eq("id", current.id);
-        if (current.subscription_id) {
-          await supabaseAdmin
-            .from("subscriptions")
-            .update({ session_id: finished })
-            .eq("id", current.subscription_id);
-        }
-      }
-    } else if (
-      !shopIntakeReady(decision) &&
-      !(await orderHasIntake(
-        supabaseAdmin,
-        current?.session_id,
-        current?.user_id,
-        current?.subscription_id,
-      ))
-    ) {
-      throw new Error("intake form missing");
-    } else if (current && !current.session_id && !shopIntakeReady(decision)) {
-      const sessionId = await intakeSessionForOrder(
-        supabaseAdmin,
-        current.session_id,
-        current.user_id,
-        current.subscription_id,
-      );
-      if (sessionId) {
-        current.session_id = sessionId;
-        await supabaseAdmin
-          .from("medication_requests")
-          .update({ session_id: sessionId })
-          .eq("id", current.id)
-          .is("session_id", null);
-        if (current.subscription_id) {
-          await supabaseAdmin
-            .from("subscriptions")
-            .update({ session_id: sessionId })
-            .eq("id", current.subscription_id)
-            .is("session_id", null);
-        }
-      }
-    }
+    const fromShop = Boolean(current && shopIntake.shopIds.has(current.id));
+    if (!shopIntakeReady(decision)) throw new Error("intake form missing");
     if (
       !fromShop &&
       (!current?.user_id || !(await userIdsInOpenChat(supabaseAdmin, [current.user_id])).has(current.user_id))
     ) {
       throw new Error("This patient is not in chat.");
+    }
+    const finished = decision?.finishedSessionId ?? null;
+    if (current && finished && current.session_id !== finished) {
+      current.session_id = finished;
+      await supabaseAdmin.from("medication_requests").update({ session_id: finished }).eq("id", current.id);
+      if (current.subscription_id) {
+        await supabaseAdmin
+          .from("subscriptions")
+          .update({ session_id: finished })
+          .eq("id", current.subscription_id);
+      }
     }
 
     const { data: meProv, error: unavailErr } = await supabaseAdmin

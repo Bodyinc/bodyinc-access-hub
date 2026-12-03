@@ -190,25 +190,25 @@ export type ShopIntakeDecision = {
   consultationSubmissionId: string | null;
 };
 
-/** Shop order can be claimed once this purchase's own intake is finished. */
+/**
+ * Assignable only after this purchase's JotForm is submitted, or this
+ * medicine's testing switch skips that form. A signup questionnaire saved
+ * on the order does not count, even when payment copied it on in time.
+ */
 export function shopIntakeReady(decision: ShopIntakeDecision | null | undefined): boolean {
-  return Boolean(decision?.finishedSessionId || decision?.consultationFormSubmitted);
+  return Boolean(decision?.consultationFormSubmitted);
 }
 
 /**
- * Intake is finished for this order only.
- * A shop line still needs its own session or this checkout's consultation form.
- * An onboarding line still needs its own session, unless this same checkout's
- * consultation form was submitted (the form is stored on the primary plan).
- * An older signup's form never counts.
+ * Same rule for shop and onboarding orders.
+ * onboardingReady is ignored: signup answers are not the consultation form.
  */
 export function intakeIsReady(opts: {
   fromShop: boolean;
   decision?: ShopIntakeDecision | null;
   onboardingReady?: boolean;
 }): boolean {
-  if (shopIntakeReady(opts.decision)) return true;
-  return !opts.fromShop && Boolean(opts.onboardingReady);
+  return shopIntakeReady(opts.decision);
 }
 
 function emptyIntakeDecision(subscriptionId: string | null): ShopIntakeDecision {
@@ -600,8 +600,8 @@ async function checkoutSubscriptionIds(
 }
 
 /**
- * A shop purchase finishes intake in the consultation questionnaire.
- * That submission is for this checkout, so an older onboarding session still does not count.
+ * The consultation form is the JotForm submitted for this checkout.
+ * A signup session already stored on the order does not replace it.
  * Add-on medicines share the primary plan's submitted form.
  */
 async function attachShopConsultationForms(
@@ -611,7 +611,7 @@ async function attachShopConsultationForms(
 ): Promise<void> {
   const pending = shopRows.filter((row) => {
     const decision = byRequest.get(row.id);
-    return Boolean(row.subscription_id && decision && !decision.finishedSessionId);
+    return Boolean(row.subscription_id && decision && !decision.consultationFormSubmitted);
   });
   const ownIds = Array.from(
     new Set(pending.map((row) => row.subscription_id).filter(Boolean)),
@@ -947,13 +947,11 @@ export async function repairOrdersAwaitingIntake(
       continue;
     }
 
-    // Onboarding: only this signup's own session counts (same rule as shop).
-    // A consultation form submitted for this same checkout also counts.
+    // Signup answers stay on the order for review. They do not make the
+    // consultation form finished, and they do not keep a provider assigned.
     const owned = ownedOnboarding.get(row.id) ?? false;
     const decision = shop.byRequest.get(row.id);
-    const ready =
-      Boolean(row.session_id && filledSessions.has(row.session_id) && owned) ||
-      shopIntakeReady(decision);
+    const ready = shopIntakeReady(decision);
     if (row.session_id && !owned) {
       const ids = shopDetach.get(row.session_id) ?? [];
       ids.push(row.id);
