@@ -1,5 +1,11 @@
 import { lifeFileRequest, type LifeFileConfig } from "./client.server";
 
+/**
+ * Striker's LifeFile shipping list. 9 is pharmacy pickup.
+ * 7963 is UPS Next Day Air and does not require a signature.
+ */
+const UPS_NEXT_DAY_AIR_SERVICE_ID = 7963;
+
 type LifeFileResponse = {
   type?: "success" | "error";
   message?: string;
@@ -173,7 +179,7 @@ export async function createLifeFileOrder(input: LifeFileOrderInput) {
         state: input.patient.stateCode ?? undefined,
         zipCode: input.patient.postalCode ?? undefined,
         country: input.patient.country ?? undefined,
-        service: 9,
+        service: UPS_NEXT_DAY_AIR_SERVICE_ID,
       },
 
       // Patient pays Body Inc, and Body Inc pays the pharmacy.
@@ -187,6 +193,7 @@ export async function createLifeFileOrder(input: LifeFileOrderInput) {
           drugName: product.medicineName,
           lfProductID: product.lfProductID,
           quantity,
+          refills: 0,
           directions: product.directions?.trim() || undefined,
           foreignRxNumber: input.requestId,
           uuid: input.requestId,
@@ -200,6 +207,8 @@ export async function createLifeFileOrder(input: LifeFileOrderInput) {
     medicine: product.medicineName,
     lfProductID: product.lfProductID,
     quantity,
+    refills: 0,
+    shippingService: UPS_NEXT_DAY_AIR_SERVICE_ID,
     practiceId: input.config.practiceId,
     username: input.config.apiUsername,
     payorType: "doc",
