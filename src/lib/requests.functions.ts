@@ -2624,12 +2624,19 @@ export const assignRequestProvider = createServerFn({ method: "POST" })
       patch.status = "pending_review";
     }
 
-    const siblings = (await loadSiblingRows(supabaseAdmin, data.requestId)).filter(
+    let siblings = (await loadSiblingRows(supabaseAdmin, data.requestId)).filter(
       (row) =>
         row.id !== data.requestId &&
         !CLOSED_ORDER_STATUSES.includes(row.status) &&
         (row.provider_id == null || row.provider_id === existing.provider_id),
     );
+    if (data.providerId && siblings.length) {
+      const siblingIntake = await loadShopIntakeState(
+        supabaseAdmin,
+        siblings.map((row) => row.id),
+      );
+      siblings = siblings.filter((row) => shopIntakeReady(siblingIntake.byRequest.get(row.id)));
+    }
     const moving = [existing, ...siblings];
     for (const row of moving) {
       const rowPatch = {
