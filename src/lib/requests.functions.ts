@@ -2588,59 +2588,23 @@ export const assignRequestProvider = createServerFn({ method: "POST" })
       }
       const shopIntake = await loadShopIntakeState(supabaseAdmin, [existing.id]);
       const decision = shopIntake.byRequest.get(existing.id);
-      if (shopIntake.shopIds.has(existing.id)) {
-        const finished = decision?.finishedSessionId ?? null;
-        if (!shopIntakeReady(decision)) {
-          throw new Error(
-            "This patient has not finished the intake form, so the order cannot be assigned yet.",
-          );
-        }
-        if (finished && existing.session_id !== finished) {
-          existing.session_id = finished;
-          await supabaseAdmin
-            .from("medication_requests")
-            .update({ session_id: finished, updated_at: new Date().toISOString() })
-            .eq("id", existing.id);
-          if (existing.subscription_id) {
-            await supabaseAdmin
-              .from("subscriptions")
-              .update({ session_id: finished })
-              .eq("id", existing.subscription_id);
-          }
-        }
-      } else if (
-        !shopIntakeReady(decision) &&
-        !(await orderHasIntake(
-          supabaseAdmin,
-          existing.session_id,
-          existing.user_id,
-          existing.subscription_id,
-        ))
-      ) {
+      if (!shopIntakeReady(decision)) {
         throw new Error(
-          "This patient has not finished the intake form, so the order cannot be assigned yet.",
+          "This patient has not submitted the consultation intake form, so the order cannot be assigned yet.",
         );
-      } else if (!existing.session_id && !shopIntakeReady(decision)) {
-        const sessionId = await intakeSessionForOrder(
-          supabaseAdmin,
-          existing.session_id,
-          existing.user_id,
-          existing.subscription_id,
-        );
-        if (sessionId) {
-          existing.session_id = sessionId;
+      }
+      const finished = decision?.finishedSessionId ?? null;
+      if (finished && existing.session_id !== finished) {
+        existing.session_id = finished;
+        await supabaseAdmin
+          .from("medication_requests")
+          .update({ session_id: finished, updated_at: new Date().toISOString() })
+          .eq("id", existing.id);
+        if (existing.subscription_id) {
           await supabaseAdmin
-            .from("medication_requests")
-            .update({ session_id: sessionId, updated_at: new Date().toISOString() })
-            .eq("id", existing.id)
-            .is("session_id", null);
-          if (existing.subscription_id) {
-            await supabaseAdmin
-              .from("subscriptions")
-              .update({ session_id: sessionId })
-              .eq("id", existing.subscription_id)
-              .is("session_id", null);
-          }
+            .from("subscriptions")
+            .update({ session_id: finished })
+            .eq("id", existing.subscription_id);
         }
       }
     }
