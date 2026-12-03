@@ -249,7 +249,7 @@ export async function loadShopIntakeState(
 
   const { data, error } = await supabaseAdmin
     .from("medication_requests")
-    .select("id, user_id, session_id, subscription_id, stripe_invoice_id, kind, created_at")
+    .select("id, user_id, session_id, subscription_id, stripe_invoice_id, kind, created_at, medicine_id")
     .in("id", ids);
   if (error) throw new Error(error.message);
   const requests = (data ?? []) as {
@@ -260,6 +260,7 @@ export async function loadShopIntakeState(
     stripe_invoice_id: string | null;
     kind: string | null;
     created_at: string;
+    medicine_id: string | null;
   }[];
   const shopIds = await shopCheckoutRequestIdSet(supabaseAdmin, requests);
   if (shopIds.size === 0) {
@@ -269,6 +270,7 @@ export async function loadShopIntakeState(
       byRequest.set(row.id, emptyIntakeDecision(row.subscription_id));
     }
     await attachShopConsultationForms(supabaseAdmin, requests, byRequest);
+    await applySkipConsultationForm(supabaseAdmin, requests, byRequest);
     return { shopIds, byRequest };
   }
 
@@ -469,8 +471,44 @@ export async function loadShopIntakeState(
     byRequest.set(row.id, emptyIntakeDecision(row.subscription_id));
   }
   await attachShopConsultationForms(supabaseAdmin, requests, byRequest);
+  await applySkipConsultationForm(supabaseAdmin, requests, byRequest);
 
   return { shopIds, byRequest };
+}
+
+/**
+ * Testing flag on this order's own medicine. That line can be assigned without
+ * the consultation form. Another medicine in the same checkout still needs its form.
+ */
+async function applySkipConsultationForm(
+  supabaseAdmin: any,
+  requests: { id: string; subscription_id: string | null; medicine_id?: string | null }[],
+  byRequest: Map<string, ShopIntakeDecision>,
+): Promise<void> {
+  const medicineIds = Array.from(
+    new Set(requests.map((row) => row.medicine_id).filter((id): id is string => Boolean(id))),
+  );
+  if (medicineIds.length === 0) return;
+  const { data, error } = await supabaseAdmin
+    .from("medicines")
+    .select("id, skip_consultation_form")
+    .in("id", medicineIds);
+  if (error) {
+    if (/skip_consultation_form/i.test(error.message)) return;
+    throw new Error(error.message);
+  }
+  const skipping = new Set(
+    ((data ?? []) as { id: string; skip_consultation_form?: boolean }[])
+      .filter((row) => row.skip_consultation_form)
+      .map((row) => row.id),
+  );
+  if (skipping.size === 0) return;
+  for (const row of requests) {
+    if (!row.medicine_id || !skipping.has(row.medicine_id)) continue;
+    const decision = byRequest.get(row.id) ?? emptyIntakeDecision(row.subscription_id);
+    decision.consultationFormSubmitted = true;
+    byRequest.set(row.id, decision);
+  }
 }
 
 type ShopRequestRow = {
@@ -616,13 +654,13 @@ async function attachShopConsultationForms(
   }
 
   for (const row of consultations) {
-    if (!row.subscription_id) continue;
-    if (row.form_submitted || row.form_submission_id) {
-      submitted.set(row.subscription_id, {
-        submissionId: row.form_submission_id ?? null,
-        submittedAt: row.form_submitted_at ?? null,
-      });
-    }
+    if (!row.subscription_id || !row.form_submission_id) continue;
+    // A real Jotform submission can cover the rest of this checkout.
+    // The testing skip never writes a submission id, so it cannot complete another order.
+    submitted.set(row.subscription_id, {
+      submissionId: row.form_submission_id,
+      submittedAt: row.form_submitted_at ?? null,
+    });
   }
 
   const unresolved = consultations.filter((row) => row.subscription_id && !submitted.has(row.subscription_id));

@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Check,
   FileText,
+  Plus,
   Repeat,
   Truck,
   Video,
@@ -56,6 +57,7 @@ export function OrderWorkspace({
   onJoin,
   onApprove,
   onChange,
+  onAdd,
   onChangeItem,
   onReject,
   onPrescribe,
@@ -97,6 +99,7 @@ export function OrderWorkspace({
   onJoin: () => void;
   onApprove: () => void;
   onChange: () => void;
+  onAdd?: () => void;
   onChangeItem?: (requestId: string) => void;
   onReject: () => void;
   onPrescribe: () => void;
@@ -338,6 +341,17 @@ export function OrderWorkspace({
                     className="h-10 border-[#D5DEDD] px-4 text-[13px] font-semibold text-[#3B4759]"
                   >
                     <Repeat className="mr-1 h-4 w-4" /> Change medicine
+                  </Button>
+                ) : null}
+                {canChange && onAdd ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={onAdd}
+                    className="h-10 border-[#D5DEDD] px-4 text-[13px] font-semibold text-[#3B4759]"
+                  >
+                    <Plus className="mr-1 h-4 w-4" /> Add extra medicine
                   </Button>
                 ) : null}
                 {providerName &&

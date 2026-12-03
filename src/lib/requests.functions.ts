@@ -72,6 +72,210 @@ function blockedLifeFileSend(message: string): "sent" | "in_flight" | null {
   return null;
 }
 
+/** True when this order group is the patient's first order. */
+async function isFirstPatientOrder(
+  supabaseAdmin: any,
+  userId: string,
+  orderGroupId: string | null,
+): Promise<boolean> {
+  let query = supabaseAdmin
+    .from("medication_requests")
+    .select("id", { count: "exact", head: true })
+    .eq("user_id", userId)
+    .not("status", "in", "(rejected,cancelled,refunded)");
+  if (orderGroupId) query = query.neq("order_group_id", orderGroupId);
+  const { count } = await query;
+  return (count ?? 0) === 0;
+}
+
+/** What this order actually collected. A missing payment counts as nothing paid. */
+async function paidCentsForRequest(
+  supabaseAdmin: any,
+  req: { payment_id?: string | null; stripe_invoice_id?: string | null },
+): Promise<number> {
+  if (req.payment_id) {
+    const { data } = await supabaseAdmin
+      .from("payments")
+      .select("amount_cents, status")
+      .eq("id", req.payment_id)
+      .maybeSingle();
+    const row = data as { amount_cents?: number; status?: string } | null;
+    if (row && row.status === "succeeded") return Number(row.amount_cents ?? 0);
+  }
+  if (req.stripe_invoice_id) {
+    const { data } = await supabaseAdmin
+      .from("payments")
+      .select("amount_cents, status")
+      .eq("stripe_invoice_id", req.stripe_invoice_id)
+      .eq("status", "succeeded")
+      .maybeSingle();
+    const row = data as { amount_cents?: number } | null;
+    if (row) return Number(row.amount_cents ?? 0);
+  }
+  return 0;
+}
+
+type AssignmentPromo = {
+  id: string;
+  code: string;
+  discount_type: string;
+  percent_off: number | null;
+  amount_off_cents: number | null;
+  is_active: boolean;
+  redeem_by: string | null;
+  max_redemptions: number | null;
+  times_redeemed: number | null;
+};
+
+function promoStillRedeemable(promo: AssignmentPromo): boolean {
+  if (!promo.is_active) return false;
+  if (promo.redeem_by && new Date(promo.redeem_by).getTime() <= Date.now()) return false;
+  if (
+    promo.max_redemptions != null &&
+    Number(promo.times_redeemed ?? 0) >= Number(promo.max_redemptions)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+async function findAssignmentPromo(
+  supabaseAdmin: any,
+  code: string,
+): Promise<AssignmentPromo | null> {
+  const normalized = code.trim().toUpperCase();
+  if (!normalized) return null;
+  const columns =
+    "id, code, discount_type, percent_off, amount_off_cents, is_active, redeem_by, max_redemptions, times_redeemed";
+  const { data: exact, error } = await supabaseAdmin
+    .from("promo_codes")
+    .select(columns)
+    .eq("code", normalized)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (exact && promoStillRedeemable(exact as AssignmentPromo)) return exact as AssignmentPromo;
+  const { data: rows, error: listError } = await supabaseAdmin
+    .from("promo_codes")
+    .select(columns)
+    .ilike("code", normalized)
+    .limit(5);
+  if (listError) throw new Error(listError.message);
+  return (
+    ((rows ?? []) as AssignmentPromo[]).find(
+      (row) => row.code.trim().toUpperCase() === normalized && promoStillRedeemable(row),
+    ) ?? null
+  );
+}
+
+async function rememberPromoRedemption(supabaseAdmin: any, promoId: string | null) {
+  if (!promoId) return;
+  const { data } = await supabaseAdmin
+    .from("promo_codes")
+    .select("times_redeemed")
+    .eq("id", promoId)
+    .maybeSingle();
+  const next = Number((data as { times_redeemed?: number } | null)?.times_redeemed ?? 0) + 1;
+  await supabaseAdmin.from("promo_codes").update({ times_redeemed: next }).eq("id", promoId);
+}
+
+/** Package price of a consultation visit. Zero when this line is a real medicine. */
+async function consultationVisitFeeCents(
+  supabaseAdmin: any,
+  packageId: string | null | undefined,
+): Promise<number> {
+  if (!packageId) return 0;
+  const { data, error } = await supabaseAdmin
+    .from("packages")
+    .select("price, medicines(consultation_product)")
+    .eq("id", packageId)
+    .maybeSingle();
+  if (error) {
+    if (/consultation_product/i.test(error.message)) return 0;
+    throw new Error(error.message);
+  }
+  const row = data as {
+    price?: number;
+    medicines?: { consultation_product?: boolean } | null;
+  } | null;
+  if (!row?.medicines?.consultation_product) return 0;
+  return Math.max(0, Math.round(Number(row.price ?? 0) * 100));
+}
+
+async function groupHasRealMedicine(
+  supabaseAdmin: any,
+  orderGroupId: string | null | undefined,
+  exceptRequestId: string,
+): Promise<boolean> {
+  if (!orderGroupId) return false;
+  const { data, error } = await supabaseAdmin
+    .from("medication_requests")
+    .select("id, medicines(consultation_product)")
+    .eq("order_group_id", orderGroupId)
+    .neq("id", exceptRequestId);
+  if (error) {
+    if (/consultation_product/i.test(error.message)) return false;
+    throw new Error(error.message);
+  }
+  return ((data ?? []) as { medicines?: { consultation_product?: boolean } | null }[]).some(
+    (row) => Boolean(row.medicines) && !row.medicines?.consultation_product,
+  );
+}
+
+/** Consultation fee to take off the first medicine added for a new patient. */
+async function newPatientVisitCreditCents(
+  supabaseAdmin: any,
+  req: {
+    id: string;
+    user_id: string | null;
+    order_group_id?: string | null;
+    package_id?: string | null;
+  },
+): Promise<number> {
+  if (!req.user_id) return 0;
+  const first = await isFirstPatientOrder(supabaseAdmin, req.user_id, req.order_group_id ?? null);
+  if (!first) return 0;
+  if (await groupHasRealMedicine(supabaseAdmin, req.order_group_id, req.id)) return 0;
+  return consultationVisitFeeCents(supabaseAdmin, req.package_id);
+}
+
+async function promoDiscountForNewPatient(
+  supabaseAdmin: any,
+  req: { user_id: string | null; order_group_id?: string | null },
+  code: string | undefined,
+  subtotalCents: number,
+): Promise<{ discountCents: number; promoId: string | null; error: string | null }> {
+  const trimmed = code?.trim() ?? "";
+  if (!trimmed) return { discountCents: 0, promoId: null, error: null };
+  if (!req.user_id) {
+    return {
+      discountCents: 0,
+      promoId: null,
+      error: "That promo applies only to a new patient's first order.",
+    };
+  }
+  const first = await isFirstPatientOrder(supabaseAdmin, req.user_id, req.order_group_id ?? null);
+  if (!first) {
+    return {
+      discountCents: 0,
+      promoId: null,
+      error: "That promo applies only to a new patient's first order.",
+    };
+  }
+  const promo = await findAssignmentPromo(supabaseAdmin, trimmed);
+  if (!promo) return { discountCents: 0, promoId: null, error: "That promo code is not available." };
+  const { promoDiscountCents } = await import("@/lib/consultation-pricing");
+  return {
+    discountCents: promoDiscountCents({
+      discountType: promo.discount_type,
+      percentOff: promo.percent_off,
+      amountOffCents: promo.amount_off_cents,
+      subtotalCents,
+    }),
+    promoId: promo.id,
+    error: null,
+  };
+}
+
 async function logEvent(
   supabaseAdmin: any,
   requestId: string,
@@ -246,6 +450,22 @@ export async function prescribeAndSendToPharmacy(
     life_file_status?: string | null;
   };
 
+  const medicineId = row.medicine_id ?? req.medicine_id;
+  if (medicineId) {
+    const { data: medFlag } = await supabaseAdmin
+      .from("medicines")
+      .select("consultation_product")
+      .eq("id", medicineId)
+      .maybeSingle();
+    if ((medFlag as { consultation_product?: boolean } | null)?.consultation_product) {
+      return {
+        lifeFileOrderId: null,
+        error: "Assign a medicine before sending this visit to the pharmacy.",
+        retry: false,
+      };
+    }
+  }
+
   if (row.life_file_order_id) {
     if (row.status && !["sent_to_pharmacy", "dispatched", "delivered"].includes(row.status)) {
       await supabaseAdmin
@@ -410,7 +630,7 @@ async function loadScopedRequest(
     const isAssignedToMe = req.provider_id === userId;
     const isUnassignedAllowed = Boolean(opts?.allowUnassigned && !req.provider_id);
     if (!isAssignedToMe && !isUnassignedAllowed) {
-      throw new Error("Forbidden");
+      throw new Error("This order is assigned to another provider.");
     }
   }
   return req;
@@ -1205,6 +1425,7 @@ export const changeRequestMedicine = createServerFn({ method: "POST" })
         note: z.string().trim().max(500).optional(),
         // Required when the new medicine sits outside the current medicine's categories.
         crossCategoryReason: z.string().trim().max(500).optional(),
+        promoCode: z.string().trim().max(60).optional(),
       })
       .parse(input),
   )
@@ -1220,7 +1441,7 @@ export const changeRequestMedicine = createServerFn({ method: "POST" })
       data.requestId,
       role,
       context.userId,
-      "id, status, provider_id, user_id, subscription_id, package_id, medicine_id, variant_id, requires_consultation, previous_medicine_id, previous_variant_id, previous_package_id",
+      "id, status, provider_id, user_id, subscription_id, package_id, medicine_id, variant_id, requires_consultation, previous_medicine_id, previous_variant_id, previous_package_id, payment_id, stripe_invoice_id, order_group_id",
     );
     if (!["pending_review", "approved", "awaiting_additional_payment"].includes(req.status)) {
       throw new Error(`Cannot change medicine on a request that is ${req.status}.`);
@@ -1229,7 +1450,7 @@ export const changeRequestMedicine = createServerFn({ method: "POST" })
     const { data: newPkg, error: pkgErr } = await supabaseAdmin
       .from("packages")
       .select(
-        "id, medicine_id, variant_id, duration_months, price, stripe_price_id, is_active, medicines(name), medicine_variants(name)",
+        "id, medicine_id, variant_id, duration_months, price, stripe_price_id, is_active, medicines(name, consultation_product), medicine_variants(name)",
       )
       .eq("id", data.packageId)
       .maybeSingle();
@@ -1243,6 +1464,13 @@ export const changeRequestMedicine = createServerFn({ method: "POST" })
 
     // Cross-category switches need an explicit clinical reason, which is logged on the order.
     const currentMedicineId = (req as any).medicine_id as string | null;
+    if (
+      (newPkg as { medicines?: { consultation_product?: boolean } | null }).medicines
+        ?.consultation_product &&
+      newPkg.medicine_id !== currentMedicineId
+    ) {
+      throw new Error("Choose a medicine. A consultation visit cannot replace a treatment.");
+    }
     let crossCategory = false;
     if (currentMedicineId && currentMedicineId !== newPkg.medicine_id) {
       const { data: catRows } = await supabaseAdmin
@@ -1306,6 +1534,66 @@ export const changeRequestMedicine = createServerFn({ method: "POST" })
         }
       }
     }
+
+    // A first visit sold as a consultation product credits only what the patient
+    // actually paid. A free first visit credits $0, so the medicine is charged once.
+    // Every other medicine change keeps the package-price difference above.
+    let replacingConsultation = false;
+    const creditMedicineId = restoreMedicineId;
+    if (creditMedicineId && req.user_id) {
+      const { data: creditMed } = await supabaseAdmin
+        .from("medicines")
+        .select("consultation_product")
+        .eq("id", creditMedicineId)
+        .maybeSingle();
+      if ((creditMed as { consultation_product?: boolean } | null)?.consultation_product) {
+        const firstVisit = await isFirstPatientOrder(
+          supabaseAdmin,
+          req.user_id,
+          (req as { order_group_id?: string | null }).order_group_id ?? null,
+        );
+        if (firstVisit) {
+          replacingConsultation = true;
+          const paidCents = await paidCentsForRequest(supabaseAdmin, req);
+          const { assignmentDeltaCents } = await import("@/lib/consultation-pricing");
+          deltaCents = assignmentDeltaCents({
+            catalogDeltaCents: deltaCents,
+            replacingConsultation: true,
+            firstPatientOrder: true,
+            newPriceCents: Math.round(Number(newPkg.price) * 100),
+            paidCents,
+          });
+        }
+      }
+    }
+
+    // A promo is an alternative to the visit credit. The larger one wins, so a
+    // new patient is not charged the consultation fee and then the discount too.
+    const newPriceCents = Math.round(Number(newPkg.price) * 100);
+    const promoResult = await promoDiscountForNewPatient(
+      supabaseAdmin,
+      req,
+      data.promoCode,
+      replacingConsultation ? newPriceCents : Math.max(0, deltaCents),
+    );
+    if (promoResult.error) throw new Error(promoResult.error);
+    let appliedPromoId: string | null = null;
+    if (promoResult.discountCents > 0 && deltaCents > 0) {
+      const { amountDueCents } = await import("@/lib/consultation-pricing");
+      const next = replacingConsultation
+        ? amountDueCents({
+            amountCents: newPriceCents,
+            visitCreditCents: Math.max(0, newPriceCents - deltaCents),
+            promoDiscountCents: promoResult.discountCents,
+          })
+        : amountDueCents({
+            amountCents: deltaCents,
+            promoDiscountCents: promoResult.discountCents,
+          });
+      if (next.promoUsed && next.dueCents < deltaCents) appliedPromoId = promoResult.promoId;
+      deltaCents = next.dueCents;
+    }
+    if (appliedPromoId) await rememberPromoRedemption(supabaseAdmin, appliedPromoId);
 
     // Load the subscription (for the go-forward reschedule + the customer for a credit).
     let sub: any = null;
@@ -1719,6 +2007,324 @@ export const changeRequestMedicine = createServerFn({ method: "POST" })
       email_sent: false,
       lifeFileOrderId: sent.lifeFileOrderId,
       pharmacy_error: sent.error,
+    };
+  });
+
+export const previewMedicineAssignment = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: unknown) =>
+    z
+      .object({
+        requestId: z.string().uuid(),
+        packageId: z.string().uuid(),
+        intent: z.enum(["add", "change"]),
+        promoCode: z.string().trim().max(60).optional(),
+      })
+      .parse(input),
+  )
+  .handler(async ({ data, context }) => {
+    const role = await assertReviewer(context as Ctx);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { amountDueCents, assignmentDeltaCents } = await import("@/lib/consultation-pricing");
+    const req = await loadScopedRequest(
+      supabaseAdmin,
+      data.requestId,
+      role,
+      context.userId,
+      "id, status, user_id, order_group_id, package_id, medicine_id, payment_id, stripe_invoice_id, previous_package_id",
+    );
+    const { data: newPkg, error } = await supabaseAdmin
+      .from("packages")
+      .select("id, price")
+      .eq("id", data.packageId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!newPkg) throw new Error("Selected plan not found.");
+    const catalogCents = Math.round(Number(newPkg.price) * 100);
+
+    if (data.intent === "add") {
+      const visitCreditCents = await newPatientVisitCreditCents(supabaseAdmin, req);
+      const promo = await promoDiscountForNewPatient(
+        supabaseAdmin,
+        req,
+        data.promoCode,
+        catalogCents,
+      );
+      const priced = amountDueCents({
+        amountCents: catalogCents,
+        visitCreditCents,
+        promoDiscountCents: promo.error ? 0 : promo.discountCents,
+      });
+      return {
+        amountCents: priced.dueCents,
+        catalogCents,
+        creditCents: priced.creditCents,
+        creditLabel:
+          priced.creditCents > 0
+            ? priced.promoUsed
+              ? "Promo code"
+              : "Consultation credit"
+            : null,
+        promoError: promo.error,
+      };
+    }
+
+    let currentPrice = 0;
+    if (req.package_id) {
+      const { data: cur } = await supabaseAdmin
+        .from("packages")
+        .select("price")
+        .eq("id", req.package_id)
+        .maybeSingle();
+      currentPrice = Number(cur?.price ?? 0);
+    }
+    let deltaCents = catalogCents - Math.round(currentPrice * 100);
+    if (
+      role === "provider" &&
+      req.status === "awaiting_additional_payment" &&
+      req.previous_package_id
+    ) {
+      const { data: originalPkg } = await supabaseAdmin
+        .from("packages")
+        .select("price")
+        .eq("id", req.previous_package_id)
+        .maybeSingle();
+      if (originalPkg) {
+        deltaCents = catalogCents - Math.round(Number(originalPkg.price ?? 0) * 100);
+      }
+    }
+
+    let replacingConsultation = false;
+    if (req.medicine_id && req.user_id) {
+      const { data: creditMed } = await supabaseAdmin
+        .from("medicines")
+        .select("consultation_product")
+        .eq("id", req.medicine_id)
+        .maybeSingle();
+      if ((creditMed as { consultation_product?: boolean } | null)?.consultation_product) {
+        const firstVisit = await isFirstPatientOrder(
+          supabaseAdmin,
+          req.user_id,
+          req.order_group_id ?? null,
+        );
+        if (firstVisit) {
+          replacingConsultation = true;
+          const paidCents = await paidCentsForRequest(supabaseAdmin, req);
+          deltaCents = assignmentDeltaCents({
+            catalogDeltaCents: deltaCents,
+            replacingConsultation: true,
+            firstPatientOrder: true,
+            newPriceCents: catalogCents,
+            paidCents,
+          });
+        }
+      }
+    }
+
+    const promo = await promoDiscountForNewPatient(
+      supabaseAdmin,
+      req,
+      data.promoCode,
+      replacingConsultation ? catalogCents : Math.max(0, deltaCents),
+    );
+    let amountCents = Math.max(0, deltaCents);
+    let creditCents = replacingConsultation ? Math.max(0, catalogCents - deltaCents) : 0;
+    let promoUsed = false;
+    if (!promo.error && promo.discountCents > 0 && deltaCents > 0) {
+      const next = replacingConsultation
+        ? amountDueCents({
+            amountCents: catalogCents,
+            visitCreditCents: Math.max(0, catalogCents - deltaCents),
+            promoDiscountCents: promo.discountCents,
+          })
+        : amountDueCents({
+            amountCents: deltaCents,
+            promoDiscountCents: promo.discountCents,
+          });
+      amountCents = next.dueCents;
+      creditCents = replacingConsultation
+        ? Math.max(0, catalogCents - next.dueCents)
+        : Math.max(0, deltaCents - next.dueCents);
+      promoUsed = next.promoUsed && next.dueCents < deltaCents;
+    }
+
+    return {
+      amountCents,
+      catalogCents,
+      creditCents,
+      creditLabel:
+        creditCents > 0 ? (promoUsed ? "Promo code" : replacingConsultation ? "Consultation credit" : "Promo code") : null,
+      promoError: promo.error,
+    };
+  });
+
+export const addRequestMedicine = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: unknown) =>
+    z
+      .object({
+        requestId: z.string().uuid(),
+        packageId: z.string().uuid(),
+        note: z.string().trim().max(500).optional(),
+        promoCode: z.string().trim().max(60).optional(),
+      })
+      .parse(input),
+  )
+  .handler(async ({ data, context }) => {
+    const role = await assertReviewer(context as Ctx);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const req = await loadScopedRequest(
+      supabaseAdmin,
+      data.requestId,
+      role,
+      context.userId,
+      "id, status, provider_id, user_id, session_id, subscription_id, order_group_id, package_id, medicine_id, kind, requires_consultation, consultation_mode, consultation_scheduled_at",
+    );
+    if (!["pending_review", "approved", "awaiting_additional_payment"].includes(req.status)) {
+      throw new Error(`Cannot add a medicine on a request that is ${req.status}.`);
+    }
+    if (role === "provider" && (data.note?.trim().length ?? 0) < 10) {
+      throw new Error("A clinical reason is required to add a medicine.");
+    }
+
+    const { data: newPkg, error: pkgErr } = await supabaseAdmin
+      .from("packages")
+      .select(
+        "id, medicine_id, variant_id, duration_months, price, stripe_price_id, is_active, medicines(name, consultation_product), medicine_variants(name)",
+      )
+      .eq("id", data.packageId)
+      .maybeSingle();
+    if (pkgErr) throw new Error(pkgErr.message);
+    if (!newPkg) throw new Error("Selected plan not found.");
+    if ((newPkg as { medicines?: { consultation_product?: boolean } | null }).medicines?.consultation_product) {
+      throw new Error("Choose a medicine. A consultation visit cannot be added as a treatment.");
+    }
+    const { planIsSelectable } = await import("@/lib/medicines.functions");
+    await planIsSelectable(supabaseAdmin, newPkg);
+
+    const { data: siblings } = await supabaseAdmin
+      .from("medication_requests")
+      .select("id, package_id")
+      .eq("order_group_id", req.order_group_id);
+    if ((siblings ?? []).some((row: { package_id?: string | null }) => row.package_id === newPkg.id)) {
+      throw new Error("That plan is already on this order.");
+    }
+
+    const medName = (newPkg as { medicines?: { name?: string } | null }).medicines?.name ?? "the new medication";
+    const variantName = (newPkg as { medicine_variants?: { name?: string } | null }).medicine_variants?.name ?? null;
+    const medLabel = variantName ? `${medName} (${variantName})` : medName;
+    const catalogCents = Math.round(Number(newPkg.price) * 100);
+    const visitCreditCents = await newPatientVisitCreditCents(supabaseAdmin, req);
+    const promoResult = await promoDiscountForNewPatient(
+      supabaseAdmin,
+      req,
+      data.promoCode,
+      catalogCents,
+    );
+    if (promoResult.error) throw new Error(promoResult.error);
+    const { addedMedicineChargeCents, amountDueCents } = await import("@/lib/consultation-pricing");
+    const priced = amountDueCents({
+      amountCents: catalogCents,
+      visitCreditCents,
+      promoDiscountCents: promoResult.discountCents,
+    });
+    const priceCents = addedMedicineChargeCents(catalogCents, priced.creditCents);
+    if (priced.promoUsed) await rememberPromoRedemption(supabaseAdmin, promoResult.promoId);
+    const creditLabel =
+      priced.creditCents > 0
+        ? priced.promoUsed
+          ? "New-patient promo applied"
+          : "New-patient consultation credit applied"
+        : null;
+    const now = new Date().toISOString();
+    const note = data.note?.trim() || null;
+
+    const { data: created, error: createErr } = await supabaseAdmin
+      .from("medication_requests")
+      .insert({
+        user_id: req.user_id,
+        provider_id: req.provider_id,
+        session_id: req.session_id,
+        order_group_id: req.order_group_id,
+        medicine_id: newPkg.medicine_id,
+        variant_id: newPkg.variant_id,
+        package_id: newPkg.id,
+        kind: req.kind ?? "initial",
+        status: priceCents > 0 ? "awaiting_additional_payment" : "pending_review",
+        requires_consultation: Boolean(req.requires_consultation),
+        consultation_mode: req.consultation_mode ?? null,
+        consultation_scheduled_at: req.consultation_scheduled_at ?? null,
+        plan_change_delta_cents: priceCents > 0 ? priceCents : null,
+        decision_by: context.userId,
+        decision_at: now,
+        decision_note: note,
+      })
+      .select("id")
+      .single();
+    if (createErr || !created) throw new Error(createErr?.message ?? "Could not add the medicine.");
+
+    await logEvent(
+      supabaseAdmin,
+      created.id,
+      priceCents > 0 ? "awaiting_additional_payment" : "pending_review",
+      role,
+      context.userId,
+      [
+        note ? `Medicine added: ${medLabel}. Reason: ${note}` : `Medicine added: ${medLabel}.`,
+        creditLabel,
+        priceCents > 0 ? `Patient pays $${(priceCents / 100).toFixed(2)}.` : null,
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+    if (note) {
+      await supabaseAdmin.from("medication_request_notes").insert({
+        request_id: created.id,
+        author_id: context.userId,
+        author_role: role,
+        body: `Medicine added → ${medLabel}. Clinical reason: ${note}`,
+      });
+    }
+
+    if (priceCents <= 0) {
+      return { ok: true, delta_cents: 0, status: "pending_review", email_sent: false, request_id: created.id };
+    }
+
+    const { error: payErr } = await supabaseAdmin.from("additional_payments").insert({
+      request_id: created.id,
+      user_id: req.user_id,
+      amount_cents: priceCents,
+      currency: "usd",
+      reason: creditLabel ? `Added ${medLabel}. ${creditLabel}.` : `Added ${medLabel}`,
+      to_package_id: newPkg.id,
+      status: "pending",
+    });
+    if (payErr) throw new Error(payErr.message ?? "Could not record the additional payment.");
+
+    const { notifyPatientRequestEvent, medicineChangeMailLinks } = await import(
+      "@/lib/email.notifications"
+    );
+    const links = medicineChangeMailLinks(created.id, "payment");
+    const email_sent = await notifyPatientRequestEvent({
+      supabaseAdmin,
+      request: { id: created.id, user_id: req.user_id, medicine_id: newPkg.medicine_id },
+      template: "patient_additional_payment",
+      extraParams: {
+        MEDICINE_NAME: medLabel,
+        AMOUNT_DUE: (priceCents / 100).toFixed(2),
+        AMOUNT_DUE_CENTS: priceCents,
+        PORTAL_URL: links.PORTAL_URL,
+        SECONDARY_URL: links.SECONDARY_URL,
+      },
+    });
+
+    return {
+      ok: true,
+      delta_cents: priceCents,
+      status: "awaiting_additional_payment",
+      email_sent,
+      request_id: created.id,
     };
   });
 
@@ -2333,7 +2939,9 @@ export const getPrescription = createServerFn({ method: "POST" })
       .eq("id", data.prescriptionId)
       .maybeSingle();
     if (!rx) throw new Error("Prescription not found.");
-    if (role === "provider" && rx.provider_id !== context.userId) throw new Error("Forbidden");
+    if (role === "provider" && rx.provider_id !== context.userId) {
+      throw new Error("This prescription belongs to another provider.");
+    }
 
     const [patientRes, provRes] = await Promise.all([
       rx.user_id

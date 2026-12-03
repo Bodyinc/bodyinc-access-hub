@@ -28,9 +28,80 @@ import {
 } from "@/components/ui/select";
 import { listMedicinesForChange } from "@/lib/medicines.functions";
 import { categoriesQueryOptions } from "@/lib/query-options/categories";
-import { changeRequestMedicine } from "@/lib/requests.functions";
+import { addRequestMedicine, changeRequestMedicine, previewMedicineAssignment } from "@/lib/requests.functions";
 import type { StoredMedicinePackage } from "@/lib/medicines.store";
-import { formatDollars } from "@/lib/format";
+import { formatCents, formatDollars } from "@/lib/format";
+
+function ChangePriceSummary({
+  diff,
+  due,
+  creditCents,
+  creditLabel,
+  currentPlanPrice,
+  newPrice,
+  hideFinancial,
+}: {
+  diff: number;
+  due: number;
+  creditCents: number;
+  creditLabel: string | null;
+  currentPlanPrice: number | null;
+  newPrice: number;
+  hideFinancial: boolean;
+}) {
+  return (
+    <div className="rounded-lg border bg-muted/20 p-3 text-sm space-y-1">
+      <div className="flex items-center justify-between">
+        <span className="text-muted-foreground">Current price</span>
+        <span className="font-medium">
+          {currentPlanPrice != null ? formatDollars(currentPlanPrice) : "—"}
+        </span>
+      </div>
+      <div className="flex items-center justify-between">
+        <span className="font-semibold">New price</span>
+        <span
+          className={`text-lg font-bold ${
+            due > 0 ? "text-destructive" : diff < 0 ? "text-emerald-600" : "text-foreground"
+          }`}
+        >
+          {formatDollars(newPrice)}
+        </span>
+      </div>
+      {creditCents > 0 ? (
+        <div className="flex items-center justify-between text-emerald-700">
+          <span>{creditLabel ?? "Credit"}</span>
+          <span className="font-semibold">−{formatCents(creditCents)}</span>
+        </div>
+      ) : null}
+      <div className="flex items-center justify-between">
+        <span className="font-semibold">
+          {due > 0 ? "Additional payment" : diff < 0 ? "Credit on next refill" : "Difference"}
+        </span>
+        <span
+          className={`font-bold ${
+            due > 0 ? "text-destructive" : diff < 0 ? "text-emerald-600" : "text-foreground"
+          }`}
+        >
+          {due > 0 ? "+" : diff < 0 ? "−" : ""}
+          {formatDollars(Math.abs(due > 0 ? due : diff))}
+        </span>
+      </div>
+      <p className="text-xs text-muted-foreground pt-1">
+        {due > 0
+          ? hideFinancial
+            ? "The patient pays this difference or declines it. After payment, the prescription is sent to the pharmacy. If they decline, or do neither within 7 days, the previous medicine and plan are restored and they are not charged."
+            : "The patient pays this difference. After that payment, the prescription is sent to the pharmacy."
+          : diff < 0
+            ? hideFinancial
+              ? "The patient approves or rejects this change. Approval sends it to the pharmacy and credits this amount on the next bill. A rejection, or no response within 7 days, restores the previous medicine and plan. Nothing is charged."
+              : "Nothing else is asked of the patient. The prescription is sent to the pharmacy now, and this credit applies to the next bill."
+            : hideFinancial
+              ? "The patient approves or rejects this change. Approval sends it to the pharmacy. A rejection, or no response within 7 days, restores the previous medicine and plan."
+              : "No price change. The prescription is sent to the pharmacy now."}
+      </p>
+    </div>
+  );
+}
 
 function planLabel(p: StoredMedicinePackage) {
   const dur = p.duration_months === 1 ? "Monthly" : `${p.duration_months}-Month`;
@@ -56,6 +127,7 @@ export function RequestChangeMedicineDialog({
   currentVariantId,
   currentPackageId,
   hideFinancial = false,
+  intent = "change",
 }: {
   requestId: string;
   open: boolean;
@@ -66,7 +138,10 @@ export function RequestChangeMedicineDialog({
   currentVariantId?: string | null;
   currentPackageId?: string | null;
   hideFinancial?: boolean;
+  /** add keeps the current line and creates another medicine on the same order. */
+  intent?: "change" | "add";
 }) {
+  const adding = intent === "add";
   const loadMedicines = useServerFn(listMedicinesForChange);
   const medicinesQ = useQuery({
     queryKey: ["medicines-for-change", currentMedicineId ?? null],
@@ -75,6 +150,8 @@ export function RequestChangeMedicineDialog({
   });
   const categoriesQ = useQuery(categoriesQueryOptions());
   const change = useServerFn(changeRequestMedicine);
+  const add = useServerFn(addRequestMedicine);
+  const preview = useServerFn(previewMedicineAssignment);
 
   const [search, setSearch] = useState("");
   const [medicineId, setMedicineId] = useState<string>("");
@@ -82,19 +159,21 @@ export function RequestChangeMedicineDialog({
   const [packageId, setPackageId] = useState<string>("");
   const [allowOtherCategory, setAllowOtherCategory] = useState(false);
   const [categoryReason, setCategoryReason] = useState("");
+  const [promoCode, setPromoCode] = useState("");
 
   // Open on the order's current selection so the variant/dose and plan can be changed without
   // switching medicine.
   useEffect(() => {
     if (open) {
       setSearch("");
-      setMedicineId(currentMedicineId ?? "");
-      setVariantId(currentVariantId ?? "");
-      setPackageId(currentPackageId ?? "");
-      setAllowOtherCategory(false);
+      setMedicineId(adding ? "" : (currentMedicineId ?? ""));
+      setVariantId(adding ? "" : (currentVariantId ?? ""));
+      setPackageId(adding ? "" : (currentPackageId ?? ""));
+      setAllowOtherCategory(adding);
       setCategoryReason("");
+      setPromoCode("");
     }
-  }, [open, currentMedicineId, currentVariantId, currentPackageId]);
+  }, [open, currentMedicineId, currentVariantId, currentPackageId, adding]);
 
   const medicines = useMemo(
     () =>
@@ -126,11 +205,12 @@ export function RequestChangeMedicineDialog({
   const filtered = useMemo(() => {
     const s = search.trim().toLowerCase();
     return medicines
-      .filter((m) => allowOtherCategory || inSameCategory(m))
+      .filter((m) => !m.consultation_product || (!adding && m.id === currentMedicineId))
+      .filter((m) => adding || allowOtherCategory || inSameCategory(m))
       .filter((m) => !s || m.name.toLowerCase().includes(s))
       .sort((a, b) => (a.id === currentMedicineId ? -1 : b.id === currentMedicineId ? 1 : 0));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [medicines, search, allowOtherCategory, currentCategoryIds, currentMedicineId]);
+  }, [medicines, search, allowOtherCategory, currentCategoryIds, currentMedicineId, adding]);
 
   const medicine = medicines.find((m) => m.id === medicineId) ?? null;
   const hiddenFromPatients = Boolean(medicine && !medicine.is_active);
@@ -194,7 +274,25 @@ export function RequestChangeMedicineDialog({
   const isCrossCategory = !!medicine && currentCategoryIds.size > 0 && !inSameCategory(medicine);
   const reasonMissing =
     (hideFinancial || isCrossCategory) && categoryReason.trim().length < 10;
-  const isUnchanged = !!selectedPkg && !!currentPackageId && selectedPkg.id === currentPackageId;
+  const isUnchanged =
+    !adding && !!selectedPkg && !!currentPackageId && selectedPkg.id === currentPackageId;
+
+  const quoteQ = useQuery({
+    queryKey: ["medicine-assignment-preview", requestId, intent, packageId, promoCode.trim()],
+    queryFn: () =>
+      preview({
+        data: {
+          requestId,
+          packageId,
+          intent,
+          promoCode: promoCode.trim() || undefined,
+        },
+      }),
+    enabled: open && !!packageId && !isUnchanged,
+  });
+  const quote = quoteQ.data;
+  const patientPays =
+    quote && !quote.promoError ? quote.amountCents / 100 : (selectedPkg?.price ?? null);
 
   const currentVariantName = useMemo(() => {
     if (!currentMedicineId || !currentVariantId) return null;
@@ -204,17 +302,31 @@ export function RequestChangeMedicineDialog({
 
   const mutation = useMutation({
     mutationFn: () =>
-      change({
-        data: {
-          requestId,
-          packageId,
-          note: hideFinancial ? sentenceCase(categoryReason) : undefined,
-          crossCategoryReason: isCrossCategory ? sentenceCase(categoryReason) : undefined,
-        },
-      }),
+      adding
+        ? add({
+            data: {
+              requestId,
+              packageId,
+              note: categoryReason.trim() ? sentenceCase(categoryReason) : undefined,
+              promoCode: promoCode.trim() || undefined,
+            },
+          })
+        : change({
+            data: {
+              requestId,
+              packageId,
+              note: hideFinancial ? sentenceCase(categoryReason) : undefined,
+              crossCategoryReason: isCrossCategory ? sentenceCase(categoryReason) : undefined,
+              promoCode: promoCode.trim() || undefined,
+            },
+          }),
     onSuccess: (res: any) => {
       toastActionWithEmail(
-        res?.status === "awaiting_additional_payment"
+        adding
+          ? Number(res?.delta_cents) > 0
+            ? "Medicine added. The patient was asked to pay for it. It is sent to the pharmacy after they pay."
+            : "Medicine added to this order."
+          : res?.status === "awaiting_additional_payment"
           ? Number(res?.delta_cents) > 0
             ? "Order updated. The patient was asked to pay the difference. The prescription is sent to the pharmacy after they pay."
             : "Order updated. The patient was asked to approve or reject this change. It is sent to the pharmacy only after they approve."
@@ -231,15 +343,22 @@ export function RequestChangeMedicineDialog({
     onError: (e: Error) => toast.error(toastError(e)),
   });
 
-  const canSubmit = !!selectedPkg && !isUnchanged && !mutation.isPending && !reasonMissing;
+  const canSubmit =
+    !!selectedPkg &&
+    !isUnchanged &&
+    !mutation.isPending &&
+    !reasonMissing &&
+    !quote?.promoError;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Change medicine</DialogTitle>
+          <DialogTitle>{adding ? "Add extra medicine" : "Change medicine"}</DialogTitle>
           <DialogDescription>
-            {hideFinancial
+            {adding
+              ? "Add another medicine to this order. The current medicine stays. A new patient's first medicine is reduced by the consultation fee. A promo code can take that fee off instead."
+              : hideFinancial
               ? "Switch this order to a different medicine, or keep the same medicine and change its variant or plan. A higher price waits for the patient to pay or decline. The same or a lower price waits for the patient to approve or reject. The pharmacy send happens only after they pay or approve."
               : "Switch this order to a different medicine, or keep the same medicine and change its variant or plan. A higher price is sent to the pharmacy after the patient pays the difference. The same or a lower price is sent now, and a lower price is credited on the next bill."}
           </DialogDescription>
@@ -354,7 +473,9 @@ export function RequestChangeMedicineDialog({
                 <Label className="text-xs font-semibold text-[#8F4A33]">
                   {isCrossCategory
                     ? "Clinical reason for changing treatment category"
-                    : "Clinical reason for this change"}
+                    : adding
+                      ? "Clinical reason for adding this medicine"
+                      : "Clinical reason for this change"}
                 </Label>
                 <Textarea
                   value={categoryReason}
@@ -426,6 +547,28 @@ export function RequestChangeMedicineDialog({
                 )}
               </div>
             ) : null}
+
+            {selectedPkg && !isUnchanged ? (
+              <div className="space-y-1">
+                <Label className="text-xs">Promo code</Label>
+                <Input
+                  value={promoCode}
+                  onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
+                  placeholder="Optional, new patients only"
+                  className="h-9"
+                  maxLength={60}
+                  autoComplete="off"
+                />
+                {quote?.promoError ? (
+                  <p className="text-[11px] text-destructive">{quote.promoError}</p>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    Applies only on a new patient's first order. It replaces the consultation
+                    credit when the code saves more.
+                  </p>
+                )}
+              </div>
+            ) : null}
           </div>
         </div>
 
@@ -436,51 +579,39 @@ export function RequestChangeMedicineDialog({
           </p>
         ) : null}
 
-        {selectedPkg && !isUnchanged && diff != null ? (
-          <div className="rounded-lg border bg-muted/20 p-3 text-sm space-y-1">
+        {adding && selectedPkg ? (
+          <div className="rounded-lg border bg-muted/20 p-3 text-sm">
             <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">Current price</span>
-              <span className="font-medium">
-                {currentPlanPrice != null ? formatDollars(currentPlanPrice) : "—"}
+              <span className="font-semibold">Patient pays</span>
+              <span className="text-lg font-bold">
+                {patientPays != null ? formatDollars(patientPays) : formatDollars(selectedPkg.price)}
               </span>
             </div>
-            <div className="flex items-center justify-between">
-              <span className="font-semibold">New price</span>
-              <span
-                className={`text-lg font-bold ${
-                  diff > 0 ? "text-destructive" : diff < 0 ? "text-emerald-600" : "text-foreground"
-                }`}
-              >
-                {formatDollars(selectedPkg.price)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="font-semibold">
-                {diff > 0 ? "Additional payment" : diff < 0 ? "Credit on next refill" : "Difference"}
-              </span>
-              <span
-                className={`font-bold ${
-                  diff > 0 ? "text-destructive" : diff < 0 ? "text-emerald-600" : "text-foreground"
-                }`}
-              >
-                {diff > 0 ? "+" : diff < 0 ? "−" : ""}
-                {formatDollars(Math.abs(diff))}
-              </span>
-            </div>
-            <p className="text-xs text-muted-foreground pt-1">
-              {diff > 0
-                ? hideFinancial
-                  ? "The patient pays this difference or declines it. After payment, the prescription is sent to the pharmacy. If they decline, or do neither within 7 days, the previous medicine and plan are restored and they are not charged."
-                  : "The patient pays this difference. After that payment, the prescription is sent to the pharmacy."
-                : diff < 0
-                  ? hideFinancial
-                    ? "The patient approves or rejects this change. Approval sends it to the pharmacy and credits this amount on the next bill. A rejection, or no response within 7 days, restores the previous medicine and plan. Nothing is charged."
-                    : "Nothing else is asked of the patient. The prescription is sent to the pharmacy now, and this credit applies to the next bill."
-                  : hideFinancial
-                    ? "The patient approves or rejects this change. Approval sends it to the pharmacy. A rejection, or no response within 7 days, restores the previous medicine and plan."
-                    : "No price change. The prescription is sent to the pharmacy now."}
+            {quote && quote.creditCents > 0 && !quote.promoError ? (
+              <div className="flex items-center justify-between pt-1 text-emerald-700">
+                <span>{quote.creditLabel ?? "Credit"}</span>
+                <span className="font-semibold">−{formatCents(quote.creditCents)}</span>
+              </div>
+            ) : null}
+            <p className="pt-1 text-xs text-muted-foreground">
+              This is a new line on the same order. It does not replace the medicine already there.
+              {quote && quote.creditCents > 0
+                ? " The consultation fee comes off once, for a new patient."
+                : ""}
             </p>
           </div>
+        ) : null}
+
+        {!adding && selectedPkg && !isUnchanged && diff != null ? (
+          <ChangePriceSummary
+            diff={diff}
+            due={quote && !quote.promoError && diff > 0 ? quote.amountCents / 100 : diff}
+            creditCents={quote && !quote.promoError ? quote.creditCents : 0}
+            creditLabel={quote?.creditLabel ?? null}
+            currentPlanPrice={currentPlanPrice}
+            newPrice={selectedPkg.price}
+            hideFinancial={hideFinancial}
+          />
         ) : null}
 
         <DialogFooter>
@@ -488,7 +619,7 @@ export function RequestChangeMedicineDialog({
             Cancel
           </Button>
           <Button type="button" disabled={!canSubmit} onClick={() => mutation.mutate()}>
-            {mutation.isPending ? "Changing…" : "Confirm change"}
+            {mutation.isPending ? (adding ? "Adding…" : "Changing…") : adding ? "Add extra medicine" : "Confirm change"}
           </Button>
         </DialogFooter>
       </DialogContent>

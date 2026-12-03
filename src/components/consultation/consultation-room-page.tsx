@@ -14,6 +14,7 @@ import {
   Phone,
   PhoneCall,
   PhoneOff,
+  Plus,
   RefreshCw,
   Repeat,
   Send,
@@ -392,6 +393,7 @@ export function ConsultationRoomPage({
   // Local UI State
   const [activeMainTab, setActiveMainTab] = useState<"chat" | "call">("chat");
   const [changeMedOpen, setChangeMedOpen] = useState(false);
+  const [addMedOpen, setAddMedOpen] = useState(false);
   const [changeLineId, setChangeLineId] = useState<string | null>(null);
   const [approveOpen, setApproveOpen] = useState(false);
   const [approveNote, setApproveNote] = useState("");
@@ -1797,6 +1799,20 @@ export function ConsultationRoomPage({
                       </Button>
                     ) : null}
 
+                    {canChange ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setAddMedOpen(true)}
+                        className="flex-1 min-w-[85px] h-8 text-[11px] font-semibold border-[#D5DEDD] text-[#3B4759] hover:bg-[#F3F6F6] px-1"
+                        title="Add extra medicine"
+                      >
+                        <Plus className="h-3 w-3 mr-1 text-[#6A9B9C]" />
+                        <span className="truncate">Add med</span>
+                      </Button>
+                    ) : null}
+
                     {canReject ? (
                       <Button
                         type="button"
@@ -2963,6 +2979,32 @@ export function ConsultationRoomPage({
               roomData.orderItems?.find((line) => line.id === changeLineId)?.plan_name ??
               roomData.package?.name ??
               null,
+            price: clinicalOnly
+              ? null
+              : roomData.package?.price != null
+                ? Number(roomData.package.price)
+                : null,
+          }}
+          onChanged={() => {
+            refetch();
+            qc.invalidateQueries({ queryKey: ["request", requestId] });
+          }}
+        />
+      )}
+
+      {roomData.request && (
+        <RequestChangeMedicineDialog
+          intent="add"
+          open={addMedOpen}
+          onOpenChange={setAddMedOpen}
+          requestId={roomData.request.id}
+          currentMedicineId={roomData.request.medicine_id ?? undefined}
+          currentPackageId={roomData.request.package_id ?? undefined}
+          currentVariantId={roomData.request.variant_id ?? undefined}
+          hideFinancial={clinicalOnly}
+          current={{
+            medicineName: roomData.medicine?.name ?? null,
+            planName: roomData.package?.name ?? null,
             price: clinicalOnly
               ? null
               : roomData.package?.price != null

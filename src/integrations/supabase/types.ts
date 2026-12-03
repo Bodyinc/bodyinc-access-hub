@@ -1049,6 +1049,8 @@ export type Database = {
           requires_followup: boolean
           requires_questionnaire: boolean
           shop_only: boolean
+          consultation_product: boolean
+          skip_consultation_form: boolean
           show_to_providers: boolean
           short_description: string
           sort_order: number
@@ -1071,6 +1073,8 @@ export type Database = {
           requires_followup?: boolean
           requires_questionnaire?: boolean
           shop_only?: boolean
+          consultation_product?: boolean
+          skip_consultation_form?: boolean
           show_to_providers?: boolean
           short_description: string
           sort_order?: number
@@ -1093,6 +1097,8 @@ export type Database = {
           requires_followup?: boolean
           requires_questionnaire?: boolean
           shop_only?: boolean
+          consultation_product?: boolean
+          skip_consultation_form?: boolean
           show_to_providers?: boolean
           short_description?: string
           sort_order?: number
@@ -2570,6 +2576,8 @@ export type Database = {
           name: string | null
           notice_text: string | null
           shop_only: boolean | null
+          consultation_product: boolean | null
+          skip_consultation_form: boolean | null
           short_description: string | null
           sort_order: number | null
         }
@@ -2582,6 +2590,8 @@ export type Database = {
           name?: string | null
           notice_text?: string | null
           shop_only?: boolean | null
+          consultation_product?: boolean | null
+          skip_consultation_form?: boolean | null
           short_description?: string | null
           sort_order?: number | null
         }
@@ -2594,6 +2604,8 @@ export type Database = {
           name?: string | null
           notice_text?: string | null
           shop_only?: boolean | null
+          consultation_product?: boolean | null
+          skip_consultation_form?: boolean | null
           short_description?: string | null
           sort_order?: number | null
         }

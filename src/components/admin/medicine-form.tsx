@@ -23,6 +23,7 @@ import { MedicinePricingSection } from "@/components/admin/medicine-pricing-sect
 import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useQuery } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { categoriesQueryOptions } from "@/lib/query-options/categories";
 import {
   medicineFormSchema,
@@ -58,6 +59,18 @@ export type MedicineFormProps = {
   showPageHeader?: boolean;
 };
 
+function firstFormError(errors: unknown): string | null {
+  if (!errors || typeof errors !== "object") return null;
+  const record = errors as Record<string, unknown>;
+  if (typeof record.message === "string" && record.message) return record.message;
+  for (const [key, value] of Object.entries(record)) {
+    if (key === "ref" || key === "type") continue;
+    const found = firstFormError(value);
+    if (found) return found;
+  }
+  return null;
+}
+
 const EMPTY: MedicineFormValues = {
   name: "",
   short_description: "",
@@ -76,6 +89,8 @@ const EMPTY: MedicineFormValues = {
   requires_followup: false,
   show_to_providers: false,
   shop_only: false,
+  consultation_product: false,
+  skip_consultation_form: false,
   category_ids: [],
 };
 
@@ -151,9 +166,16 @@ export function MedicineForm({
       | "requires_followup"
       | "show_to_providers"
       | "shop_only"
+      | "consultation_product"
+      | "skip_consultation_form"
     >;
     label: string;
   }[] = [
+    {
+      id: "consult-product",
+      name: "consultation_product",
+      label: "Consultation visit. The patient buys this first, then a provider assigns the medicine.",
+    },
     {
       id: "req-qq",
       name: "requires_questionnaire",
@@ -179,11 +201,18 @@ export function MedicineForm({
       name: "shop_only",
       label: "Visible in the shop only (hidden from onboarding)",
     },
+    {
+      id: "skip-consult-form",
+      name: "skip_consultation_form",
+      label: "Skip the consultation form (testing). The patient goes straight to the next step.",
+    },
   ];
 
   return (
     <form
-      onSubmit={handleSubmit(onSubmit)}
+      onSubmit={handleSubmit(onSubmit, (formErrors) => {
+        toast.error(firstFormError(formErrors) ?? "Fix the highlighted fields before saving.");
+      })}
       className="m-0 w-full min-w-0 max-w-full space-y-5 p-0 font-['DM_Sans',sans-serif] sm:space-y-6"
       noValidate
     >
@@ -316,7 +345,13 @@ export function MedicineForm({
                         <Switch
                           id={item.id}
                           checked={!!field.value}
-                          onCheckedChange={field.onChange}
+                          onCheckedChange={(checked) => {
+                            field.onChange(checked);
+                            if (item.name === "consultation_product" && checked) {
+                              setValue("requires_consultation", true);
+                              setValue("show_to_providers", false);
+                            }
+                          }}
                           disabled={submitting}
                         />
                         <Label

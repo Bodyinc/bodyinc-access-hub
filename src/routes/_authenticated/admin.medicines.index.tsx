@@ -86,6 +86,13 @@ function MedicinesListPage() {
 
   const query = useQuery(medicinesQueryOptions());
   const allRows = query.data ?? [];
+  if (query.isError) {
+    return (
+      <p className="p-6 text-sm text-destructive">
+        {(query.error as Error).message || "Medicines could not be loaded."}
+      </p>
+    );
+  }
   const rows = allRows.filter((m) => {
     if (status !== "all" && m.status !== status) return false;
     if (!search) return true;
@@ -323,6 +330,16 @@ function MedicinesListPage() {
                         {m.shop_only && (
                           <Badge className="rounded-md border-0 bg-[#E8EEED] px-2 py-0.5 text-[12px] font-semibold text-[#152A51] shadow-none">
                             Shop only
+                          </Badge>
+                        )}
+                        {m.consultation_product && (
+                          <Badge className="rounded-md border-0 bg-[#E4EEF6] px-2 py-0.5 text-[12px] font-semibold text-[#152A51] shadow-none">
+                            Consultation
+                          </Badge>
+                        )}
+                        {m.skip_consultation_form && (
+                          <Badge className="rounded-md border-0 bg-[#F3E8C8] px-2 py-0.5 text-[12px] font-semibold text-[#152A51] shadow-none">
+                            Skip form
                           </Badge>
                         )}
                         {unsyncedPackages(m).length > 0 && (
