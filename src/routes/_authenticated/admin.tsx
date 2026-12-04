@@ -57,6 +57,7 @@ const TITLES: Record<string, string> = {
   "/admin/medicines": "Medicines",
   "/admin/patients": "Patients",
   "/admin/consultations": "Consultations",
+  "/admin/reports": "Reports",
   "/admin/orders": "Orders",
   "/admin/requests": "Requests",
   "/admin/intake-sessions": "Intake Sessions",

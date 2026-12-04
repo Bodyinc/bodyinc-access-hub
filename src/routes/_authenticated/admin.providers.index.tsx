@@ -42,12 +42,21 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   deleteProvider,
   enableQuickbloxAgent,
   listProviders,
   resendInvite,
   setProviderActive,
   setDefaultProvider,
+  updateProvider,
 } from "@/lib/providers.functions";
 import {
   adminPageTitle,
@@ -55,6 +64,7 @@ import {
   adminInput,
   adminSelect,
   adminBtnPrimary,
+  adminBtnSecondary,
 } from "@/lib/admin-ui";
 
 export const Route = createFileRoute("/_authenticated/admin/providers/")({
@@ -77,12 +87,17 @@ function ProvidersListPage() {
   const setActive = useServerFn(setProviderActive);
   const setDefault = useServerFn(setDefaultProvider);
   const del = useServerFn(deleteProvider);
+  const update = useServerFn(updateProvider);
   const enableQb = useServerFn(enableQuickbloxAgent);
 
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [status, setStatus] = useState<"all" | "active" | "inactive">("all");
   const [confirmDelete, setConfirmDelete] = useState<{ id: string; name: string } | null>(null);
+  const [emailEdit, setEmailEdit] = useState<{ id: string; name: string; email: string } | null>(
+    null,
+  );
+  const [nextEmail, setNextEmail] = useState("");
 
   const query = useQuery({
     queryKey: ["providers", { search: debouncedSearch, status }],
@@ -125,6 +140,17 @@ function ProvidersListPage() {
     onError: (e: Error) => toast.error(toastError(e)),
   });
 
+  const emailMut = useMutation({
+    mutationFn: (vars: { id: string; email: string }) => update({ data: vars }),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ["providers"] });
+      setEmailEdit(null);
+      if (res.warning) toast.warning(res.warning);
+      else toast.success("Email updated.");
+    },
+    onError: (e: Error) => toast.error(toastError(e)),
+  });
+
   const enableQbMut = useMutation({
     mutationFn: (id: string) => enableQb({ data: { id } }),
     onSuccess: (res) => {
@@ -135,6 +161,21 @@ function ProvidersListPage() {
     },
     onError: (e: Error) => toast.error(toastError(e)),
   });
+
+  function saveEmail() {
+    if (!emailEdit) return;
+    const next = nextEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(next)) {
+      toast.error("Enter a valid email address.");
+      return;
+    }
+    if (next === emailEdit.email.trim().toLowerCase()) {
+      setEmailEdit(null);
+      toast.success("That is already this provider's email.");
+      return;
+    }
+    emailMut.mutate({ id: emailEdit.id, email: next });
+  }
 
   return (
     <div className="admin-page-shell space-y-5 sm:space-y-6 font-['DM_Sans']">
@@ -311,6 +352,15 @@ function ProvidersListPage() {
                           </Link>
                         </DropdownMenuItem>
                         <DropdownMenuItem
+                          onClick={() => {
+                            setEmailEdit({ id: p.id, name: p.full_name, email: p.email ?? "" });
+                            setNextEmail(p.email ?? "");
+                          }}
+                          className="rounded-lg font-semibold text-[13px] text-[#3B4759] focus:bg-[#E8EEED] focus:text-[#3B4759] px-3 py-2 cursor-pointer"
+                        >
+                          <Mail className="mr-2 h-4 w-4 text-[#6A9B9C]" /> Change email
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
                           onClick={() => resendMut.mutate(p.id)}
                           className="rounded-lg font-semibold text-[13px] text-[#3B4759] focus:bg-[#E8EEED] focus:text-[#3B4759] px-3 py-2 cursor-pointer"
                         >
@@ -355,6 +405,45 @@ function ProvidersListPage() {
           </Table>
         </div>
       </div>
+
+      <Dialog open={!!emailEdit} onOpenChange={(open) => !open && setEmailEdit(null)}>
+        <DialogContent className="max-w-md rounded-2xl border-[#D5DEDD] bg-white p-6">
+          <DialogHeader>
+            <DialogTitle className="text-lg font-bold text-[#3B4759]">Change email</DialogTitle>
+            <DialogDescription className="text-[14px] font-medium text-[#3B4759]/80">
+              Updates the address {emailEdit?.name || "this provider"} uses to sign in.
+            </DialogDescription>
+          </DialogHeader>
+          <label className="mt-2 block space-y-2">
+            <span className="text-[13px] font-semibold text-[#3B4759]">Email</span>
+            <Input
+              type="email"
+              autoComplete="off"
+              value={nextEmail}
+              onChange={(e) => setNextEmail(e.target.value)}
+              className={adminInput}
+            />
+          </label>
+          <DialogFooter className="mt-4 gap-2">
+            <Button
+              type="button"
+              className={adminBtnSecondary}
+              onClick={() => setEmailEdit(null)}
+              disabled={emailMut.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              className={adminBtnPrimary}
+              onClick={saveEmail}
+              disabled={emailMut.isPending}
+            >
+              {emailMut.isPending ? "Saving…" : "Save email"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Confirmation Dialog System */}
       <AlertDialog open={!!confirmDelete} onOpenChange={(o) => !o && setConfirmDelete(null)}>

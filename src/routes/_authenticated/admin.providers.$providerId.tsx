@@ -41,9 +41,10 @@ function EditProviderPage() {
 
   const mutation = useMutation({
     mutationFn: (values: any) => update({ data: { id: providerId, ...values } }),
-    onSuccess: () => {
+    onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["providers"] });
-      toast.success("Provider updated.");
+      if (res.warning) toast.warning(res.warning);
+      else toast.success("Provider updated.");
       navigate({ to: "/admin/providers" });
     },
     onError: (e: Error) => toast.error(toastError(e)),

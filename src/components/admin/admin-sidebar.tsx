@@ -44,6 +44,7 @@ const items: NavItem[] = [
   { title: "LifeFile Pharmacies", url: "/admin/lifefile-pharmacies" },
   { title: "Patients", url: "/admin/patients" },
   { title: "Consultations", url: "/admin/consultations" },
+  { title: "Reports", url: "/admin/reports" },
   { title: "Intake Sessions", url: "/admin/intake-sessions" },
   { title: "Feedback", url: "/admin/feedback" },
 ];
