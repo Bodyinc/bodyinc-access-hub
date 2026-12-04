@@ -2,9 +2,9 @@ import { lifeFileRequest, type LifeFileConfig } from "./client.server";
 
 /**
  * Striker's LifeFile shipping list. 9 is pharmacy pickup.
- * 7963 is UPS Next Day Air and does not require a signature.
+ * 7965 is FedEx Priority Overnight and does not require a signature.
  */
-const UPS_NEXT_DAY_AIR_SERVICE_ID = 7963;
+const FEDEX_PRIORITY_OVERNIGHT_SERVICE_ID = 7965;
 
 type LifeFileResponse = {
   type?: "success" | "error";
@@ -179,7 +179,7 @@ export async function createLifeFileOrder(input: LifeFileOrderInput) {
         state: input.patient.stateCode ?? undefined,
         zipCode: input.patient.postalCode ?? undefined,
         country: input.patient.country ?? undefined,
-        service: UPS_NEXT_DAY_AIR_SERVICE_ID,
+        service: FEDEX_PRIORITY_OVERNIGHT_SERVICE_ID,
       },
 
       // Patient pays Body Inc, and Body Inc pays the pharmacy.
@@ -208,7 +208,7 @@ export async function createLifeFileOrder(input: LifeFileOrderInput) {
     lfProductID: product.lfProductID,
     quantity,
     refills: 0,
-    shippingService: UPS_NEXT_DAY_AIR_SERVICE_ID,
+    shippingService: FEDEX_PRIORITY_OVERNIGHT_SERVICE_ID,
     practiceId: input.config.practiceId,
     username: input.config.apiUsername,
     payorType: "doc",

@@ -33,9 +33,8 @@ export function requestStatusLabel(status: string, deltaCents?: number | null): 
   return REQUEST_STATUS_LABELS[status] ?? status;
 }
 
-/** Practitioner-facing labels: no payment / price / refund wording. */
+/** Practitioner-facing labels. Shared statuses use the same words as the request list. */
 const CLINICAL_STATUS_LABELS: Record<string, string> = {
-  payment_completed: "New order",
   awaiting_additional_payment: "Additional payment",
   consultation_no_show: "Patient no-show",
   consultation_dropped: "Call dropped",

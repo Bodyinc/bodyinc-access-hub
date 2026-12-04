@@ -119,12 +119,13 @@ export function ProviderForm({
             <Input {...register("full_name")} className={inputFull} />
           </Field>
           <Field label="Email" error={errors.email?.message} required>
-            <Input
-              type="email"
-              disabled={mode === "edit"}
-              {...register("email")}
-              className={`${inputFull} disabled:bg-[#F8FBFA] disabled:opacity-60`}
-            />
+            <Input type="email" autoComplete="off" {...register("email")} className={inputFull} />
+            {mode === "edit" ? (
+              <p className="text-[13px] font-normal text-[#3B4759]/70">
+                This is the address the provider uses to sign in. Saving a new address updates it
+                immediately.
+              </p>
+            ) : null}
           </Field>
           <Field label="Phone" error={errors.phone?.message}>
             <Input {...register("phone")} placeholder="e.g. (555) 555-1234" className={inputFull} />

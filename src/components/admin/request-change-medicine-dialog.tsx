@@ -103,8 +103,9 @@ function ChangePriceSummary({
   );
 }
 
-function planLabel(p: StoredMedicinePackage) {
+function planLabel(p: StoredMedicinePackage, hidePrice = false) {
   const dur = p.duration_months === 1 ? "Monthly" : `${p.duration_months}-Month`;
+  if (hidePrice) return dur;
   return `${dur} — ${formatDollars(p.price)}${p.duration_months > 1 ? ` (every ${p.duration_months} mo)` : "/mo"}`;
 }
 
@@ -374,10 +375,16 @@ export function RequestChangeMedicineDialog({
               {currentVariantName ? (
                 <div className="text-muted-foreground">{currentVariantName}</div>
               ) : null}
-              <div className="text-muted-foreground">{current.planName ?? "—"}</div>
-              <div className="text-lg font-bold text-foreground">
-                {currentPlanPrice != null ? formatDollars(currentPlanPrice) : "—"}
+              <div className="text-muted-foreground">
+                {hideFinancial
+                  ? (current.planName ?? "—").replace(/\s*[—–-]\s*\$[\d,.]+.*$/, "")
+                  : (current.planName ?? "—")}
               </div>
+              {hideFinancial ? null : (
+                <div className="text-lg font-bold text-foreground">
+                  {currentPlanPrice != null ? formatDollars(currentPlanPrice) : "—"}
+                </div>
+              )}
               {categoryNames.length > 0 ? (
                 <div className="flex flex-wrap gap-1 pt-1">
                   {categoryNames.map((n) => (
@@ -537,7 +544,7 @@ export function RequestChangeMedicineDialog({
                     <SelectContent>
                       {packages.map((p) => (
                         <SelectItem key={p.id} value={p.id}>
-                          {planLabel(p)}
+                          {planLabel(p, hideFinancial)}
                           {p.id === currentPackageId ? " (current)" : ""}
                           {!p.is_active ? " (hidden from patients)" : ""}
                         </SelectItem>
@@ -548,7 +555,7 @@ export function RequestChangeMedicineDialog({
               </div>
             ) : null}
 
-            {selectedPkg && !isUnchanged ? (
+            {selectedPkg && !isUnchanged && !hideFinancial ? (
               <div className="space-y-1">
                 <Label className="text-xs">Promo code</Label>
                 <Input
@@ -579,7 +586,7 @@ export function RequestChangeMedicineDialog({
           </p>
         ) : null}
 
-        {adding && selectedPkg ? (
+        {adding && selectedPkg && !hideFinancial ? (
           <div className="rounded-lg border bg-muted/20 p-3 text-sm">
             <div className="flex items-center justify-between">
               <span className="font-semibold">Patient pays</span>
@@ -602,7 +609,7 @@ export function RequestChangeMedicineDialog({
           </div>
         ) : null}
 
-        {!adding && selectedPkg && !isUnchanged && diff != null ? (
+        {!adding && selectedPkg && !isUnchanged && diff != null && !hideFinancial ? (
           <ChangePriceSummary
             diff={diff}
             due={quote && !quote.promoError && diff > 0 ? quote.amountCents / 100 : diff}

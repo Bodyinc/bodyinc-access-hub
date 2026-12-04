@@ -267,11 +267,71 @@ export const updateProvider = createServerFn({ method: "POST" })
       if (error) throw new Error(error.message);
     }
 
+    let warning: string | undefined;
     if (email) {
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-      const { error: authErr } = await supabaseAdmin.auth.admin.updateUserById(id, { email });
-      if (authErr) throw new Error(authErr.message);
-      // Trigger on auth.users will sync profiles.email
+      const nextEmail = email.trim().toLowerCase();
+      const { data: current, error: currentErr } = await supabaseAdmin
+        .from("profiles")
+        .select("email")
+        .eq("id", id)
+        .maybeSingle();
+      if (currentErr) throw new Error(currentErr.message);
+      const prevEmail = String(current?.email ?? "")
+        .trim()
+        .toLowerCase();
+      if (nextEmail !== prevEmail) {
+        const { data: taken, error: takenErr } = await supabaseAdmin
+          .from("profiles")
+          .select("id")
+          .eq("email", nextEmail)
+          .neq("id", id)
+          .maybeSingle();
+        if (takenErr) throw new Error(takenErr.message);
+        if (taken) throw new Error("That email is already used by another account.");
+
+        const { data: updated, error: authErr } = await supabaseAdmin.auth.admin.updateUserById(id, {
+          email: nextEmail,
+          email_confirm: true,
+        });
+        if (authErr) {
+          if (/already|registered|exists/i.test(authErr.message)) {
+            throw new Error("That email is already used by another account.");
+          }
+          throw new Error(authErr.message);
+        }
+        const confirmed = updated.user?.email?.trim().toLowerCase();
+        if (confirmed && confirmed !== nextEmail) {
+          throw new Error("The sign-in email could not be changed. Try again in a moment.");
+        }
+
+        const { error: profileEmailErr } = await supabaseAdmin
+          .from("profiles")
+          .update({ email: nextEmail })
+          .eq("id", id);
+        if (profileEmailErr) {
+          if (profileEmailErr.code === "23505" || /duplicate|unique/i.test(profileEmailErr.message)) {
+            throw new Error("That email is already used by another account.");
+          }
+          throw new Error(profileEmailErr.message);
+        }
+
+        const { data: providerRow } = await supabaseAdmin
+          .from("providers")
+          .select("qb_user_id, is_active")
+          .eq("id", id)
+          .maybeSingle();
+        if (providerRow?.qb_user_id && providerRow.is_active) {
+          try {
+            const { provisionBodyIncProviderAgent } = await import("@/lib/consultations/provider-agent");
+            await provisionBodyIncProviderAgent(supabaseAdmin, id);
+          } catch (error) {
+            console.warn("[providers] QuickBlox email refresh failed:", error);
+            warning =
+              "Email saved. Video visits still use the previous address until the QuickBlox agent is refreshed.";
+          }
+        }
+      }
     }
 
     if (Object.keys(providerFields).length > 0) {
@@ -281,7 +341,7 @@ export const updateProvider = createServerFn({ method: "POST" })
         .eq("id", id);
       if (error) throw new Error(error.message);
     }
-    return { ok: true };
+    return { ok: true as const, warning };
   });
 
 export const resendInvite = createServerFn({ method: "POST" })
